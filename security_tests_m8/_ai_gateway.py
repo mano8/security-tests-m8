@@ -313,10 +313,11 @@ def error_code(response: requests.Response) -> str | None:
 class ManagementSession:
     """Management API calls under one issuer access token.
 
-    ``relogin`` mints a replacement token when the issuer reports the current
-    one revoked: a stack with single-session semantics revokes a session on
-    each new login of the same account, and the suite logs the superuser in
-    more than once.
+    ``relogin`` mints a replacement token when the gateway refuses the current
+    one as revoked or expired: a stack with single-session semantics revokes a
+    session on each new login of the same account, the suite logs the
+    superuser in more than once, and a long row outlives the issuer's access
+    token.
     """
 
     def __init__(
@@ -330,10 +331,13 @@ class ManagementSession:
         self._relogin = relogin
 
     def _revoked(self, response: requests.Response) -> bool:
+        # A revoked token names the revocation; an expired one (the issuer's
+        # access tokens live 30 minutes) answers "Could not validate".
+        text = response.text.lower()
         return (
             self._relogin is not None
             and response.status_code in (401, 403)
-            and "revoked" in response.text.lower()
+            and ("revoked" in text or "could not validate" in text)
         )
 
     def request(self, method: str, path: str, json: Any = None) -> requests.Response:
