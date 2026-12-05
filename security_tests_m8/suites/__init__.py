@@ -11,6 +11,7 @@ from security_tests_m8.suites.ai_gateway import (
     AiGatewaySecretsSuite,
     AiGatewaySettlementSuite,
     AiGatewayUserScopeSuite,
+    AiGatewayVaultKvSuite,
 )
 from security_tests_m8.suites.algorithms import (
     AsymmetricJWTSuite,
@@ -61,6 +62,7 @@ __all__ = [
     "AiGatewaySecretsSuite",
     "AiGatewaySettlementSuite",
     "AiGatewayUserScopeSuite",
+    "AiGatewayVaultKvSuite",
     "ApiKeyRedisDegradedSuite",
     "ApiKeySuite",
     "AsymmetricJWTSuite",

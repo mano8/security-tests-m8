@@ -19,6 +19,7 @@ from security_tests_m8.suites import (
     AiGatewaySecretsSuite,
     AiGatewaySettlementSuite,
     AiGatewayUserScopeSuite,
+    AiGatewayVaultKvSuite,
 )
 
 
@@ -51,6 +52,10 @@ class TestAiGatewayBoot(AiGatewayBootSuite):
 
 
 class TestAiGatewaySettlement(AiGatewaySettlementSuite):
+    pass
+
+
+class TestAiGatewayVaultKv(AiGatewayVaultKvSuite):
     pass
 
 

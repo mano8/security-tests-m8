@@ -13,7 +13,10 @@ into a sibling checkout, no import of gateway code. The pieces:
 * :class:`StubControl` steers and reads the stub provider;
 * :class:`StackOperator` runs ``psql``, ``pg_dump``, ``logs`` and container
   lifecycle commands against the compose project through the container
-  engine CLI, finding containers by their compose labels.
+  engine CLI, finding containers by their compose labels;
+* :class:`VaultOperator` reads, deletes and writes KV paths of a stack's
+  learning Vault as its root token, from a copy of the service that holds
+  the ``vault operator init`` output (Vault KV stacks only).
 
 No helper logs a secret, a token or a job context.
 """
@@ -49,6 +52,9 @@ EXECUTE_ROUTES = {
 #: Credential-write throttle retries (the gateway allows 20 per minute per user).
 _WRITE_RETRIES = 3
 
+
+#: A KV path as the gateway's database records it: slash-separated segments.
+_KV_PATH = re.compile(r"[A-Za-z0-9_.-]{1,128}(/[A-Za-z0-9_.-]{1,128}){0,15}")
 
 #: What :func:`sql_value` lets into a statement: a UUID, or a token of letters,
 #: digits, ``_`` and ``-`` (job refs, revision ids).
@@ -551,6 +557,36 @@ class StackOperator:
             check=check,
         )
 
+    def hold(
+        self, database: str, sql: str, application_name: str
+    ) -> subprocess.Popen[str]:
+        """Start ``sql`` in a background ``psql`` session named ``application_name``.
+
+        The session holds whatever locks ``sql`` takes until it ends; end it
+        early with ``pg_terminate_backend`` on that application name.
+        """
+        return subprocess.Popen(  # nosec B603 - argv list, configured engine
+            [
+                self.engine,
+                "exec",
+                "-e",
+                f"PGAPPNAME={application_name}",
+                self.container(self.config.ai_db_service),
+                "psql",
+                "-U",
+                "postgres",
+                "-d",
+                database,
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-tAc",
+                sql,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+
     def query(self, sql: str) -> list[list[str]]:
         """Return the rows of a query on the gateway database (``|``-split)."""
         output = self.psql(self.config.ai_db_name, sql).stdout
@@ -706,6 +742,77 @@ class StackOperator:
                 return True
             time.sleep(3)
         return False
+
+
+class VaultOperator:
+    """KV paths of the stack's learning Vault, as its root token.
+
+    Each call runs a copy of ``LIVE_TEST_AI_VAULT_OPERATOR_SERVICE`` (its image,
+    networks, CA and the volume holding ``LIVE_TEST_AI_VAULT_INIT_FILE``) with the
+    ``vault`` CLI. Paths are the locators the gateway's database records; the
+    payloads stay in memory and are never logged.
+    """
+
+    def __init__(self, operator: StackOperator, mount: str) -> None:
+        self.operator = operator
+        self.mount = _kv_segment(mount)
+        self.service = operator.config.ai_vault_operator_service
+        init_file = operator.config.ai_vault_init_file
+        if not _KV_PATH.fullmatch(init_file.strip("/")):
+            raise ValueError("refused Vault init file path")
+        self._login = (
+            'VAULT_TOKEN="$(grep -o \'"root_token": *"[^"]*"\' '
+            f'{init_file} | sed \'s/.*"\\([^"]*\\)"$/\\1/\')"; '
+            "export VAULT_TOKEN; "
+        )
+
+    def available(self) -> bool:
+        """Whether the stack has the service the root token is read from."""
+        return bool(self.operator.containers(self.service, all_states=True))
+
+    def _sh(
+        self, script: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return self.operator.run_copy(
+            self.service,
+            f"t88-vault-{short_id()}",
+            command=["/bin/sh", "-c", self._login + script],
+            env=env,
+            timeout=120,
+        )
+
+    def _where(self, path: str) -> str:
+        if not _KV_PATH.fullmatch(path):
+            raise ValueError("refused KV path")
+        return f"{self.mount}/{path}"
+
+    def read(self, path: str) -> dict[str, Any] | None:
+        """Return the data at ``path``, or ``None`` when Vault holds none."""
+        result = self._sh(f"vault kv get -format=json {self._where(path)}")
+        if result.returncode != 0:
+            if "No value found" in result.stderr:
+                return None
+            raise AssertionError(f"vault kv get failed ({result.returncode})")
+        return dict(json.loads(result.stdout)["data"]["data"])
+
+    def forget(self, path: str) -> None:
+        """Delete every version and the metadata of ``path``."""
+        result = self._sh(f"vault kv metadata delete {self._where(path)}")
+        assert result.returncode == 0, "vault kv metadata delete failed"
+
+    def write(self, path: str, data: dict[str, Any]) -> None:
+        """Write ``data`` at ``path`` with ``cas=0`` (only where none exists)."""
+        result = self._sh(
+            f'printf %s "$T88_KV_DATA" | vault kv put -cas=0 {self._where(path)} -',
+            env={"T88_KV_DATA": json.dumps(data)},
+        )
+        assert result.returncode == 0, "vault kv put failed"
+
+
+def _kv_segment(value: str) -> str:
+    if not _KV_PATH.fullmatch(value):
+        raise ValueError("refused KV mount")
+    return value
 
 
 def operator_or_none(config: LiveTestConfig) -> StackOperator | None:

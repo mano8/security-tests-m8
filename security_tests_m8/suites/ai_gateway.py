@@ -37,8 +37,10 @@ Run:
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -48,6 +50,7 @@ from security_tests_m8._ai_fixtures import AiWorld, execution_body
 from security_tests_m8._ai_gateway import (
     GatewayClient,
     StackOperator,
+    VaultOperator,
     canary,
     error_code,
     generate_seed,
@@ -1366,6 +1369,273 @@ class AiGatewayReplicaSuite:
         )
 
 
+# ── Vault KV writes and reconciliation (C-06, D-43; vault_kv_m8) ─────────────
+
+#: The scheduler rolls a prepared version back once it is older than the
+#: stack's prepare grace, at its next ``credentials`` pass (300 s and 300 s on
+#: ``vault_kv_m8``).
+_ROLLBACK_TIMEOUT = 1200
+#: One more ``credentials`` pass: the namespace scan.
+_SCAN_TIMEOUT = 720
+#: How long the backend detection waits for the credential-store check to
+#: answer ``ok``.
+_HEALTH_SETTLE = 180
+
+
+def _kv_mount(gateway: GatewayClient) -> str | None:
+    """The KV mount when the stack keeps credentials in Vault KV, else ``None``.
+
+    Read from the credential-store check of the ``/health`` detail, once that
+    check answers ``ok``: right after a row that stalled Vault it fails for a
+    few health intervals and carries no backend.
+    """
+    headers = gateway.config.ai_health_detail_headers()
+    if not headers:
+        return None
+    meta = wait_for(lambda: _store_meta(gateway, headers), _HEALTH_SETTLE, 5)
+    if not meta or meta.get("backend") != "vault" or not meta.get("kv_mount"):
+        return None
+    return str(meta["kv_mount"])
+
+
+def _store_meta(
+    gateway: GatewayClient, headers: dict[str, str]
+) -> dict[str, Any] | None:
+    """The credential-store check's ``meta``, once the check reports ``ok``."""
+    response = gateway.get("health/", headers=headers)
+    try:
+        checks = {
+            str(check.get("name")): check for check in response.json().get("checks", [])
+        }
+    except (ValueError, AttributeError):
+        return None
+    check = checks.get("credential_store") or {}
+    if check.get("status") != "ok":
+        return None
+    return dict(check.get("meta") or {}) or None
+
+
+def _require_kv(gateway: GatewayClient, operator: StackOperator) -> VaultOperator:
+    mount = _kv_mount(gateway)
+    if mount is None:
+        pytest.skip(
+            "the stack does not keep credentials in Vault KV (vault_kv_m8 only; "
+            "needs LIVE_TEST_AI_HEALTH_DETAIL_CREDENTIAL)"
+        )
+    vault = VaultOperator(operator, mount)
+    if not vault.available():
+        pytest.skip(
+            "no Vault operator service: set LIVE_TEST_AI_VAULT_OPERATOR_SERVICE "
+            "and LIVE_TEST_AI_VAULT_INIT_FILE"
+        )
+    return vault
+
+
+def _versions(operator: StackOperator, credential_id: str) -> dict[int, dict[str, str]]:
+    """Each version row of ``credential_id``: its KV path and C-06 state."""
+    rows = operator.query(
+        "SELECT version, coalesce(kv_path, ''), material_committed_at IS NOT NULL, "
+        "aborted_at IS NOT NULL FROM ai_credential_version "  # nosec B608 - sql_value
+        f"WHERE credential_id = '{sql_value(credential_id)}' ORDER BY version"
+    )
+    return {
+        int(version): {"path": path, "committed": committed, "aborted": aborted}
+        for version, path, committed, aborted in rows
+    }
+
+
+def _pointer(operator: StackOperator, credential_id: str) -> tuple[str, int, int]:
+    """``(status, current_version, next_version)`` of ``credential_id``."""
+    status, current, following = operator.query(
+        "SELECT status, coalesce(current_version, 0), next_version "  # nosec B608 - sql_value
+        f"FROM ai_credential WHERE id = '{sql_value(credential_id)}'"
+    )[0]
+    return status, int(current), int(following)
+
+
+def _prepared(operator: StackOperator, credential_id: str) -> int | None:
+    held = [
+        version
+        for version, row in _versions(operator, credential_id).items()
+        if row["committed"] == "f" and row["aborted"] == "f"
+    ]
+    return held[0] if held else None
+
+
+def _session(operator: StackOperator, name: str) -> str | None:
+    """The pid of the ``psql`` session ``name`` once it sleeps on its locks."""
+    rows = operator.query(
+        "SELECT pid FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND "  # nosec B608 - sql_value
+        f"application_name = '{sql_value(name)}'"
+    )
+    return rows[0][0] if rows else None
+
+
+def _blocked_by(operator: StackOperator, pid: str) -> int:
+    return int(
+        operator.query(
+            "SELECT count(*) FROM pg_stat_activity "  # nosec B608 - int
+            f"WHERE {int(pid)} = ANY(pg_blocking_pids(pid))"
+        )[0][0]
+    )
+
+
+def _end_session(operator: StackOperator, pid: str) -> None:
+    """End the lock session ``pid`` and every backend waiting on it."""
+    operator.query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "  # nosec B608 - int
+        f"WHERE {int(pid)} = ANY(pg_blocking_pids(pid))"
+    )
+    operator.query(f"SELECT pg_terminate_backend({int(pid)})")  # nosec B608 - int
+
+
+def _interrupted_replace(
+    world: AiWorld, operator: StackOperator, credential_id: str, secret: str
+) -> int:
+    """Rotate ``credential_id`` to ``secret`` and kill the web service after its
+    KV write landed, before the commit; return the interrupted version.
+
+    Vault is paused while the rotation prepares, so the write waits; a
+    ``psql`` session then locks the credential row the commit locks first, and
+    Vault resumes. Once the web service's commit waits on that lock, the
+    service is killed, then the lock is released and the service restarted.
+    """
+    database = world.gateway.config.ai_db_name
+    name = f"t88-kv-{short_id()}"
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    holder = None
+    pid: str | None = None
+    operator.lifecycle("pause", "vault")
+    paused = True
+    try:
+        pool.submit(
+            world.admin.request,
+            "POST",
+            f"admin/credentials/{credential_id}:rotate",
+            {"secret": secret},
+        )
+        version = wait_for(lambda: _prepared(operator, credential_id), 20, 0.2)
+        assert version, "setup: the rotation never prepared a version"
+        holder = operator.hold(
+            database,
+            "BEGIN; SELECT id FROM ai_credential "  # nosec B608 - sql_value
+            f"WHERE id = '{sql_value(credential_id)}' FOR UPDATE; "
+            "SELECT pg_sleep(600); COMMIT;",
+            name,
+        )
+        pid = wait_for(lambda: _session(operator, name), 20, 0.2)
+        assert pid, "setup: the lock session never started"
+        operator.lifecycle("unpause", "vault")
+        paused = False
+        assert wait_for(lambda: _blocked_by(operator, pid), 60, 0.5), (
+            "setup: the rotation never reached its commit (the KV write did not land)"
+        )
+        operator.lifecycle("kill", "ai_gateway")
+    finally:
+        if paused:
+            operator.lifecycle("unpause", "vault")
+        if pid:
+            _end_session(operator, pid)
+        if holder is not None:
+            holder.wait(timeout=60)
+        operator.lifecycle("start", "ai_gateway")
+        assert operator.wait_healthy("ai_gateway"), "the gateway did not recover"
+        pool.shutdown(wait=False, cancel_futures=True)
+    return int(version)
+
+
+class AiGatewayVaultKvSuite:
+    """C-06 recovery against the real Vault KV backend (``vault_kv_m8``)."""
+
+    def test_k01_interrupted_replace_rolled_back_and_delayed_write_never_current(
+        self, ai_world: AiWorld, ai_stub: Any, ai_operator: StackOperator | None
+    ) -> None:
+        """SECURITY PASS: a ``replace`` interrupted between the KV write and the
+        commit is rolled back (its path deleted, its number burned, the previous
+        version current), and a Vault write delayed past its rollback never
+        becomes the next rotation's secret.
+
+        Two credentials. Each rotation is interrupted after its KV write. The
+        first one's path is left to the scheduler's rollback. The second one's
+        written path is taken out of Vault before the rollback and put back
+        after it: the same write, released late. The next rotation takes a new
+        number, executes with its own key only, and the scan deletes the stray.
+        """
+        operator = require_operator(ai_operator)
+        vault = _require_kv(ai_world.gateway, operator)
+        interrupted_profile = ai_world.profile("embedding")
+        delayed_profile = ai_world.profile("embedding")
+        interrupted_id, interrupted_key = ai_world.credential()
+        delayed_id, delayed_key = ai_world.credential()
+        ai_world.bind("admin", interrupted_profile, interrupted_id)
+        ai_world.bind("admin", delayed_profile, delayed_id)
+
+        lost = _interrupted_replace(
+            ai_world, operator, interrupted_id, canary("kv-interrupted")
+        )
+        lost_path = _versions(operator, interrupted_id)[lost]["path"]
+        assert vault.read(lost_path) is not None, (
+            "setup: the interrupted rotation's KV write did not land"
+        )
+        late_secret = canary("kv-late")
+        late = _interrupted_replace(ai_world, operator, delayed_id, late_secret)
+        late_path = _versions(operator, delayed_id)[late]["path"]
+        held = vault.read(late_path)
+        assert held is not None, "setup: the delayed rotation's KV write did not land"
+        vault.forget(late_path)  # the write is held back ...
+
+        rolled = wait_for(
+            lambda: (
+                _versions(operator, interrupted_id)[lost]["aborted"] == "t"
+                and _versions(operator, delayed_id)[late]["aborted"] == "t"
+            ),
+            _ROLLBACK_TIMEOUT,
+            15,
+        )
+        assert rolled, "[SECURITY FAIL: C-06] a prepared version was never rolled back"
+        for credential_id, version in ((interrupted_id, lost), (delayed_id, late)):
+            row = _versions(operator, credential_id)[version]
+            assert row["committed"] == "f", (
+                f"[SECURITY FAIL: C-06] interrupted version {version} was committed"
+            )
+            assert _pointer(operator, credential_id)[:2] == ("active", 1), (
+                "[SECURITY FAIL: C-06] an interrupted rotation moved the pointer"
+            )
+        assert vault.read(lost_path) is None, (
+            "[SECURITY FAIL: C-06] the rollback left the interrupted write's path"
+        )
+        mark = ai_stub.mark()
+        kept = ai_world.execute("embedding", interrupted_profile)
+        assert kept.status_code == 200, kept.text[:200]
+        assert _fingerprints(ai_world.stub.since(mark)) == {
+            bearer_fingerprint(interrupted_key)
+        }, "[SECURITY FAIL: C-06] the previous version is not the one in use"
+
+        vault.write(late_path, held)  # ... and lands after its rollback
+        next_key = canary("kv-next")
+        ai_stub.allow(next_key)
+        rotated = ai_world.admin.request(
+            "POST", f"admin/credentials/{delayed_id}:rotate", {"secret": next_key}
+        )
+        assert rotated.status_code == 200, rotated.text[:200]
+        status, current, _ = _pointer(operator, delayed_id)
+        assert status == "active" and current > late, (
+            f"[SECURITY FAIL: C-06] the rotation reused number {late}: {current}"
+        )
+        mark = ai_stub.mark()
+        answered = ai_world.execute("embedding", delayed_profile)
+        assert answered.status_code == 200, answered.text[:200]
+        seen = _fingerprints(ai_world.stub.since(mark))
+        assert bearer_fingerprint(late_secret) not in seen, (
+            "[SECURITY FAIL: C-06] the delayed write's secret reached the provider"
+        )
+        assert seen == {bearer_fingerprint(next_key)}
+        assert bearer_fingerprint(delayed_key) not in seen
+        swept = wait_for(lambda: vault.read(late_path) is None, _SCAN_TIMEOUT, 15)
+        assert swept, "[SECURITY FAIL: C-06] the delayed write's stray path stayed"
+        assert _versions(operator, delayed_id)[late]["committed"] == "f"
+
+
 # ── Restore (D-42, D-43, D-45) ────────────────────────────────────────────────
 
 _SNAPSHOT = "/tmp/t88-ai-db.dump"  # nosec B108 - inside the database container
@@ -1376,6 +1646,67 @@ _RESTORE_STEPS_TIMEOUT = 1500
 
 def _epoch(operator: StackOperator) -> int:
     return int(operator.query("SELECT last_value FROM ai_db_epoch")[0][0])
+
+
+def _restore_state(operator: StackOperator, column: str) -> str:
+    return operator.query(f"SELECT {column} FROM ai_restore_state")[0][0]  # nosec B608 - fixed names
+
+
+def _steps_timeout(operator: StackOperator) -> int:
+    """The restore steps' wait: on Vault KV, past ``vault_quiescent_after`` too."""
+    rows = operator.query(
+        "SELECT coalesce(ceil(extract(epoch FROM vault_quiescent_after - now())), 0) "
+        "FROM ai_restore_state"
+    )
+    return _RESTORE_STEPS_TIMEOUT + max(0, int(float(rows[0][0])))
+
+
+def _restore_pass_after(operator: StackOperator, instant: str) -> bool:
+    """Whether a ``restore`` job pass succeeded after ``instant`` (database time)."""
+    rows = operator.query(
+        "SELECT count(*) FROM ai_scheduler_lease WHERE job = 'restore' "  # nosec B608 - checked
+        f"AND last_success_at > '{_timestamp(instant)}'::timestamptz"
+    )
+    return rows[0][0] != "0"
+
+
+_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]{8,15}[+-][0-9]{2}(:[0-9]{2})?"
+)
+
+
+def _timestamp(value: str) -> str:
+    if not _TIMESTAMP.fullmatch(value):
+        raise ValueError("refused timestamp")
+    return value
+
+
+@dataclass
+class _HeldWrite:
+    """A pre-restore KV write, taken out of Vault until it is released."""
+
+    credential_id: str
+    version: int
+    path: str
+    data: dict[str, Any]
+
+
+def _hold_rotation(
+    world: AiWorld, operator: StackOperator, vault: VaultOperator, credential_id: str
+) -> _HeldWrite:
+    """Rotate ``credential_id``, then take the version's written path out of Vault."""
+    rotated = world.admin.request(
+        "POST",
+        f"admin/credentials/{credential_id}:rotate",
+        {"secret": canary("kv-restore")},
+    )
+    assert rotated.status_code == 200, rotated.text[:200]
+    version = max(_versions(operator, credential_id))
+    path = _versions(operator, credential_id)[version]["path"]
+    data = vault.read(path)
+    assert data is not None, "setup: the rotation's KV path is missing"
+    vault.forget(path)
+    return _HeldWrite(credential_id, version, path, data)
 
 
 class AiGatewayRestoreSuite:
@@ -1398,16 +1729,47 @@ class AiGatewayRestoreSuite:
             timeout=180,
         )
 
+    def _assert_orphan_reconciled(
+        self, operator: StackOperator, vault: VaultOperator, held: _HeldWrite
+    ) -> None:
+        assert vault.read(held.path) is None, (
+            "[SECURITY FAIL: D-43] the released pre-restore write is still in Vault"
+        )
+        reconciled = operator.query(
+            "SELECT count(*) FROM ai_admin_audit WHERE "  # nosec B608 - sql_value
+            "action = 'credential.vault_orphan_reconciled' AND "
+            f"target_id = '{sql_value(held.credential_id)}'"
+        )[0][0]
+        assert reconciled != "0", (
+            "[SECURITY FAIL: D-43] the released write was not reconciled as an "
+            "orphan through the provider"
+        )
+        following = _pointer(operator, held.credential_id)[2]
+        assert following > held.version, (
+            f"[SECURITY FAIL: C-06] next_version {following} would reuse number "
+            f"{held.version}, which a pre-restore path held"
+        )
+
     def test_x01_restore_detected_reconciled_and_ratified(
         self, ai_world: AiWorld, ai_stub: Any, ai_operator: StackOperator | None
     ) -> None:
         """SECURITY PASS: execution refuses ``restore_detected`` after a snapshot
         restore; ``restore-reconcile`` resets providers, credentials and
         ``fall_through`` bindings; ``restore-ratify`` is refused until every step
-        completed and then restores only what is re-confirmed."""
+        completed and then restores only what is re-confirmed.
+
+        On Vault KV, a rotation written after the snapshot is held out of Vault
+        and released after the first restore scan: it is reconciled as an
+        orphan through the provider, never deleted as a stray, its number is
+        never reused, and the external reconciliation completes only after
+        ``AI_VAULT_QUIESCENCE_SECONDS``.
+        """
         operator = require_operator(ai_operator)
         config = ai_world.gateway.config
         database = config.ai_db_name
+        mount = _kv_mount(ai_world.gateway)
+        vault = VaultOperator(operator, mount) if mount else None
+        late_id = ai_world.credential()[0] if vault else None
         held = operator.query(
             "SELECT ratified_at IS NULL AND detected_at IS NOT NULL FROM ai_restore_state"
         )
@@ -1430,6 +1792,11 @@ class AiGatewayRestoreSuite:
             "setup: the scheduler never advanced the database epoch"
         )
         time.sleep(10)  # the high-water write follows the epoch draw
+        held_write = (
+            _hold_rotation(ai_world, operator, vault, late_id)
+            if vault and late_id
+            else None
+        )
         self._restart(operator, "stop")
         try:
             operator.exec(
@@ -1477,6 +1844,19 @@ class AiGatewayRestoreSuite:
         assert early.returncode == 1, (
             "[SECURITY FAIL: D-42] restore-ratify succeeded before every step completed"
         )
+        if vault and held_write:
+            entered_at = operator.query("SELECT now()")[0][0]
+            assert wait_for(
+                lambda: _restore_pass_after(operator, entered_at), 300, 5
+            ), "the scheduler never ran a restore pass"
+            vault.write(held_write.path, held_write.data)  # released after a scan
+            assert (
+                _restore_state(operator, "external_reconciliation_completed_at IS NULL")
+                == "t"
+            ), (
+                "[SECURITY FAIL: C-06] the external reconciliation completed before "
+                "AI_VAULT_QUIESCENCE_SECONDS"
+            )
 
         complete = wait_for(
             lambda: (
@@ -1487,10 +1867,12 @@ class AiGatewayRestoreSuite:
                 )[0][0]
                 == "t"
             ),
-            _RESTORE_STEPS_TIMEOUT,
+            _steps_timeout(operator),
             15,
         )
         assert complete, "the scheduler never completed the restore steps"
+        if vault and held_write:
+            self._assert_orphan_reconciled(operator, vault, held_write)
         self._restart(operator, "stop")
         try:
             ratified = self._restore_command(operator, "ratify", "--evidence", "t88")
@@ -1528,6 +1910,7 @@ setattr(AiGatewayIngressSuite, "pytestmark", list(_MARKS))
 for _suite in (
     AiGatewayBootSuite,
     AiGatewaySettlementSuite,
+    AiGatewayVaultKvSuite,
     AiGatewayReplicaSuite,
     AiGatewayRestoreSuite,
     AiGatewayContextSuite,
@@ -1549,4 +1932,5 @@ __all__ = [
     "AiGatewaySecretsSuite",
     "AiGatewaySettlementSuite",
     "AiGatewayUserScopeSuite",
+    "AiGatewayVaultKvSuite",
 ]
