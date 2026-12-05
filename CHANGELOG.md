@@ -4,7 +4,7 @@
 
 ### Added
 
-- **AI gateway live suite (`run --target ai-gateway`).** Ten reusable suite
+- **AI gateway live suite (`run --target ai-gateway`).** Eleven reusable suite
   classes for an `ai-gateway-m8` stack run on its own, without the media
   services (`security_tests_m8/suites/ai_gateway.py`, packaged as
   `security_tests_m8/ai_gateway_security.py`): ingress blocks and header
@@ -12,8 +12,11 @@
   (SSRF at write and call time) and hostile provider answers, stored-secret
   canaries, boundary and data-class policy, personal BYOK, boot refusals on a
   foreign schema head or installation id, settlement after a killed web
-  process under a fenced scheduler lease, two-replica admission races, and
-  snapshot-restore detection through ratification. Job contexts are signed
+  process under a fenced scheduler lease, Vault KV write recovery (a
+  `replace` interrupted between its KV write and its commit, a write delayed
+  past its rollback), two-replica admission races, and snapshot-restore
+  detection through ratification, with a pre-restore Vault KV write released
+  after the first restore scan reconciled as an orphan. Job contexts are signed
   with the stack's own test issuer seed through `ai-sdk-m8`'s public primitive
   (new `ai` extra, also in `all`). Every class but the ingress one is
   `destructive`. The cross-service rows stay with the integrated media stack.
@@ -26,8 +29,9 @@
   token-guarded control API.
 - **Configuration** for the target: `LIVE_TEST_AI_*` (gateway base, public
   prefix, service client, issuer seed file, stub, credentials, production
-  flag, compose project, database names, budget and in-flight values) and
-  `LIVE_TEST_CONTAINER_ENGINE`; the `live_ai_gateway` marker; the `ai_gateway`,
+  flag, compose project, database names, budget and in-flight values, and on
+  Vault KV stacks the service and file holding the learning Vault's root
+  token) and `LIVE_TEST_CONTAINER_ENGINE`; the `live_ai_gateway` marker; the `ai_gateway`,
   `ai_operator`, `ai_world`, `ai_stub` and `ai_replicas` fixtures.
 
 ### Changed

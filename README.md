@@ -419,6 +419,7 @@ The suite needs three things from the stack, all addressed by configuration:
 | `LIVE_TEST_AI_DB_SERVICE`, `LIVE_TEST_AI_DB_NAME`, `LIVE_TEST_AI_AUTH_DB_NAME` | The database service and the gateway's and issuer's databases (defaults `m8_db`, `ai_db`, `auth_db`) |
 | `LIVE_TEST_AI_TENANT_DAILY_BUDGET_UNITS`, `LIVE_TEST_AI_MAX_INFLIGHT_PER_CLIENT` | The stack's `AI_TENANT_DAILY_BUDGET_UNITS` and `AI_MAX_INFLIGHT_PER_CLIENT`, for the two-replica overspend and in-flight rows |
 | `LIVE_TEST_AUTH_BASE`, `LIVE_TEST_ADMIN_EMAIL`, `LIVE_TEST_ADMIN_PASSWORD` | The issuer and its superuser |
+| `LIVE_TEST_AI_VAULT_OPERATOR_SERVICE`, `LIVE_TEST_AI_VAULT_INIT_FILE` | On a Vault KV stack: the service whose container reaches the learning Vault and holds its `vault operator init` output, and that file's path inside it (defaults `vault-init`, `/vault/bootstrap/init.json`). The KV rows read, delete and write KV paths as its root token |
 
 What the suite proves, by class:
 
@@ -453,11 +454,23 @@ What the suite proves, by class:
   the request settles `charged_uncertain` exactly once under a new scheduler
   lease while the paused former leader commits nothing; a Vault stalled before
   the dispatch marker releases the execution (Vault stacks).
+- `AiGatewayVaultKvSuite` — on a stack whose `/health` detail reports the
+  Vault KV backend: a `replace` interrupted between its KV write and its commit
+  (Vault paused while it prepares, the commit held on a row lock, the web
+  process killed) is rolled back with its path deleted and the previous
+  version in use; a write taken out of Vault before its rollback and put back
+  after it never becomes the next rotation's secret, which takes a new number,
+  and the scan deletes the stray path.
 - `AiGatewayReplicaSuite` — with a second web replica: a cooldown honoured by
   both replicas, a concurrent overspend of a tenant's budget refused, the
   client's in-flight cap held.
 - `AiGatewayRestoreSuite` — a snapshot restore detected, reconciled and
-  ratified, restoring only what is re-confirmed.
+  ratified, restoring only what is re-confirmed. On a Vault KV stack, a
+  rotation written after the snapshot is held out of Vault and released after
+  the first restore scan: it is reconciled as an orphan through the provider,
+  its number is never reused, and the restore steps wait for
+  `AI_VAULT_QUIESCENCE_SECONDS` (one hour on `vault_kv_m8`), so the row takes
+  that long there.
 
 Every class but the ingress one is `destructive`: it creates providers,
 models, profiles, credentials, bindings and throwaway issuer accounts (the
