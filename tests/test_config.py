@@ -559,6 +559,8 @@ _AI_ENV = {
     "LIVE_TEST_CONTAINER_ENGINE": "podman",
     "LIVE_TEST_AI_TENANT_DAILY_BUDGET_UNITS": "100000",
     "LIVE_TEST_AI_MAX_INFLIGHT_PER_CLIENT": "16",
+    "LIVE_TEST_AI_VAULT_OPERATOR_SERVICE": "vault-ops",
+    "LIVE_TEST_AI_VAULT_INIT_FILE": "/bootstrap/init.json",
 }
 
 
@@ -587,6 +589,8 @@ def test_from_env_parses_the_ai_gateway_target(
     assert config.container_engine == "podman"
     assert config.ai_tenant_daily_budget_units == 100000
     assert config.ai_max_inflight_per_client == 16
+    assert config.ai_vault_operator_service == "vault-ops"
+    assert config.ai_vault_init_file == "/bootstrap/init.json"
 
 
 def test_ai_gateway_target_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -603,6 +607,8 @@ def test_ai_gateway_target_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.ai_stub_gateway_url() is None
     assert config.container_engine == "docker"
     assert config.ai_tenant_daily_budget_units is None
+    assert config.ai_vault_operator_service == "vault-init"
+    assert config.ai_vault_init_file == "/vault/bootstrap/init.json"
     assert config.ai_service_client_headers() == {}
     assert config.ai_health_detail_headers() == {}
     assert config.ai_metrics_headers() == {}

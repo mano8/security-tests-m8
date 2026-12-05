@@ -137,6 +137,8 @@ _FIELD_ENV_NAMES = {
     "container_engine": ("LIVE_TEST_CONTAINER_ENGINE",),
     "ai_tenant_daily_budget_units": ("LIVE_TEST_AI_TENANT_DAILY_BUDGET_UNITS",),
     "ai_max_inflight_per_client": ("LIVE_TEST_AI_MAX_INFLIGHT_PER_CLIENT",),
+    "ai_vault_operator_service": ("LIVE_TEST_AI_VAULT_OPERATOR_SERVICE",),
+    "ai_vault_init_file": ("LIVE_TEST_AI_VAULT_INIT_FILE",),
 }
 
 
@@ -166,6 +168,12 @@ def _ai_env_fields() -> dict[str, Any]:
         ),
         "ai_max_inflight_per_client": _env_optional_int(
             "LIVE_TEST_AI_MAX_INFLIGHT_PER_CLIENT"
+        ),
+        "ai_vault_operator_service": os.getenv(
+            "LIVE_TEST_AI_VAULT_OPERATOR_SERVICE", "vault-init"
+        ),
+        "ai_vault_init_file": os.getenv(
+            "LIVE_TEST_AI_VAULT_INIT_FILE", "/vault/bootstrap/init.json"
         ),
     }
 
@@ -217,6 +225,8 @@ class LiveTestConfig:
     container_engine: str = "docker"
     ai_tenant_daily_budget_units: int | None = None
     ai_max_inflight_per_client: int | None = None
+    ai_vault_operator_service: str = "vault-init"
+    ai_vault_init_file: str = "/vault/bootstrap/init.json"
 
     @classmethod
     def from_env(cls) -> LiveTestConfig:
