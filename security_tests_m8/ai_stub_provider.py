@@ -35,11 +35,15 @@ Python 3.12+ image on the network the gateway reaches its local providers
 through, e.g. piped to the gateway's own image::
 
     docker run -d --name ai-stub --network <stack>_ai_net \\
-        --network-alias ollama --entrypoint python ai-gateway-m8:stack \\
+        --network-alias ollama --label com.docker.compose.project=ai-stub \\
+        --label com.docker.compose.service=ai-stub \\
+        --entrypoint python ai-gateway-m8:stack \\
         -c "$(cat security_tests_m8/ai_stub_provider.py)" --port 11434
 
 The stub is test tooling: it holds no secret and must never be reachable
-from outside the stack under test.
+from outside the stack under test. The two labels replace the Compose
+labels the gateway's image carries, so no tool takes the stub for a gateway
+container.
 """
 
 from __future__ import annotations

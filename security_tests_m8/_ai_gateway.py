@@ -515,7 +515,13 @@ class StackOperator:
         return result
 
     def containers(self, service: str, *, all_states: bool = False) -> list[str]:
-        """Return the ids of ``service``'s containers in the project."""
+        """Return the ids of ``service``'s containers in the project.
+
+        Compose stamps the images it builds with the project and service
+        labels, and a container run from such an image (the stub provider, run
+        from the gateway's own image) inherits them; only a container Compose
+        created for the service also carries ``oneoff=False``.
+        """
         argv = [
             "ps",
             "-q",
@@ -523,6 +529,8 @@ class StackOperator:
             f"label=com.docker.compose.project={self.project}",
             "--filter",
             f"label=com.docker.compose.service={service}",
+            "--filter",
+            "label=com.docker.compose.oneoff=False",
         ]
         if all_states:
             argv.insert(1, "-a")

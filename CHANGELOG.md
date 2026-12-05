@@ -26,7 +26,9 @@
   records a fingerprint of each request's credential (never the value) and
   takes its accepted keys and answer mode (`ok`, `gzip_bomb`, `deep_json`,
   `status:<code>`, `throttle:<seconds>`, `delay:<seconds>`) from a
-  token-guarded control API.
+  token-guarded control API. Run from the gateway's own image, it needs its
+  own Compose labels: the image carries the gateway's, and the suite finds a
+  service's containers by those labels plus `oneoff=False`.
 - **Configuration** for the target: `LIVE_TEST_AI_*` (gateway base, public
   prefix, service client, issuer seed file, stub, credentials, production
   flag, compose project, database names, budget and in-flight values, and on

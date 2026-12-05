@@ -392,6 +392,7 @@ The suite needs three things from the stack, all addressed by configuration:
 
    ```bash
    docker run -d --name ai-stub --network <project>_ai_net --network-alias ollama \
+       --label com.docker.compose.project=ai-stub --label com.docker.compose.service=ai-stub \
        --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 1000:1000 \
        -e STUB_CONTROL_TOKEN=<token> --entrypoint python ai-gateway-m8:stack \
        -c "$(cat security_tests_m8/ai_stub_provider.py)" --port 11434
