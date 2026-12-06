@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.1 — 2026-12-06
+
+Metadata, release-workflow and dependency release. No suite or API change.
+
+### Changed
+
+- **Licence metadata (PEP 639).** `pyproject.toml` declares
+  `license = "MIT"` and `license-files = ["LICENSE"]` and drops the
+  `License ::` classifier, so the wheel carries `License-Expression: MIT`.
+  The licence itself is unchanged.
+- **Release SBOM declares the package.** The `sbom` job scans the built wheel
+  installed with its runtime dependencies, not the checkout, and checks the
+  SBOM declares `security-tests-m8` at the tag's version under `MIT` before
+  attaching it with `gh release upload`. It has no checkout and no
+  `id-token`. `pypi-publish` waits for it, so a release whose SBOM fails the
+  check publishes nothing to PyPI.
+- **CI actions** (Dependabot #29, #35, #36, #37, #38):
+  `codecov/codecov-action` 7.0.0 → 7.1.1, `actions/download-artifact`
+  8.0.1 → 8.0.2, `actions/upload-artifact` 7.0.1 → 7.0.2,
+  `pypa/gh-action-pypi-publish` to its current `release/v1` commit, and
+  `anchore/sbom-action` 0.24.2 → 0.24.4.
+- **Dev constraints** (Dependabot #30, #31, #32, #33, #34), moved narrowly
+  with `pip-compile --upgrade-package`: `coverage` 7.16.2, `pyparsing`
+  3.3.3, `ruff` 0.16.9 (also the `dev` pin), `filelock` 4.0.5 (via
+  `cachecontrol`, dev only), `urllib3` 2.8.0.
+
+### Fixed
+
+- The release SBOM listed only GitHub Actions and left the root package at
+  `NOASSERTION`; it now declares the package, its licence and its runtime
+  dependencies.
+
 ## 0.7.0 — 2026-09-14
 
 ### Added
