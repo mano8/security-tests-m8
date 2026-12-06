@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.8.0 — unreleased
+
+### Added
+
+- **AI gateway live suite (`run --target ai-gateway`).** Twelve reusable suite
+  classes for an `ai-gateway-m8` stack run on its own, without the media
+  services (`security_tests_m8/suites/ai_gateway.py`, packaged as
+  `security_tests_m8/ai_gateway_security.py`): ingress blocks and header
+  stripping, the service-client and job-context matrix, provider destinations
+  (SSRF at write and call time) and hostile provider answers, stored-secret
+  canaries, boundary and data-class policy, personal BYOK, boot refusals on a
+  foreign schema head or installation id, a service-client secret rotation
+  overlap on the issuer and the gateway (two digests per client, auth-sdk-m8
+  3.3.0 / fa-auth-m8 2.3.0: either secret accepted, no `401` window, the
+  retired secret refused, out-of-bounds lists refused at boot, the overlap
+  logged by client id and counted by `ai_service_clients_rotating`),
+  settlement after a killed web process under a fenced scheduler lease, Vault KV write recovery (a
+  `replace` interrupted between its KV write and its commit, a write delayed
+  past its rollback), two-replica admission races, and snapshot-restore
+  detection through ratification, with a pre-restore Vault KV write released
+  after the first restore scan reconciled as an orphan. Job contexts are signed
+  with the stack's own test issuer seed through `ai-sdk-m8`'s public primitive
+  (new `ai` extra, also in `all`). Every class but the ingress one is
+  `destructive`. The cross-service rows stay with the integrated media stack.
+- **Stub AI provider (`security_tests_m8/ai_stub_provider.py`).** An
+  OpenAI-compatible provider with only the standard library as a dependency,
+  run on the stack's network under its allowlisted local-provider name. It
+  records a fingerprint of each request's credential (never the value) and
+  takes its accepted keys and answer mode (`ok`, `gzip_bomb`, `deep_json`,
+  `status:<code>`, `throttle:<seconds>`, `delay:<seconds>`) from a
+  token-guarded control API. Run from the gateway's own image, it needs its
+  own Compose labels: the image carries the gateway's, and the suite finds a
+  service's containers by those labels plus `oneoff=False`.
+- **Configuration** for the target: `LIVE_TEST_AI_*` (gateway base, public
+  prefix, service client, issuer seed file, stub, credentials, production
+  flag, compose project, database names, budget and in-flight values, and on
+  Vault KV stacks the service and file holding the learning Vault's root
+  token) and `LIVE_TEST_CONTAINER_ENGINE`; the `live_ai_gateway` marker; the `ai_gateway`,
+  `ai_operator`, `ai_world`, `ai_stub` and `ai_replicas` fixtures; the
+  `encode_secret` and `rebase` helpers, and `StackOperator.start_copy`
+  taking a command and environment.
+
+### Changed
+
+- **The availability guard passes typed `502`/`504` answers through.** A body
+  that is a JSON object with a string `code` is the target's own answer about
+  an upstream it calls (the gateway's `response_too_large`), not a proxy
+  failure, so it is no longer turned into a skip.
+- `constraints-all.txt` is compiled with `--extra=all` as well, pinning the
+  `ai-sdk-m8` dependency tree.
+
 ## 0.7.1 — 2026-12-06
 
 Metadata, release-workflow and dependency release. No suite or API change.
