@@ -52,19 +52,21 @@ import requests
 from security_tests_m8._ai_fixtures import AiWorld, execution_body
 from security_tests_m8._ai_gateway import (
     GatewayClient,
-    StackOperator,
-    VaultOperator,
     canary,
     encode_secret,
     error_code,
     generate_seed,
     mint_context,
     rebase,
-    require_operator,
-    short_id,
     sql_value,
     tamper,
     unguarded,
+)
+from security_tests_m8._ai_operator import (
+    StackOperator,
+    VaultOperator,
+    require_operator,
+    short_id,
     wait_for,
 )
 from security_tests_m8._availability import unavailable_reason

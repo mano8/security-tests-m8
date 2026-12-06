@@ -23,16 +23,18 @@ from security_tests_m8._ai_gateway import (
     GatewayClient,
     IssuerUsers,
     ManagementSession,
-    StackOperator,
     StubControl,
     canary,
     load_seed,
     mint_context,
-    operator_or_none,
     require_ai_target,
+    sql_value,
+)
+from security_tests_m8._ai_operator import (
+    StackOperator,
+    operator_or_none,
     require_operator,
     short_id,
-    sql_value,
     wait_for,
 )
 from security_tests_m8._config import get_config

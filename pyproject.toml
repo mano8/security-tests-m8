@@ -145,6 +145,7 @@ omit = [
     "security_tests_m8/plugin.py",
     "security_tests_m8/_ai_fixtures.py",
     "security_tests_m8/_ai_gateway.py",
+    "security_tests_m8/_ai_operator.py",
     "security_tests_m8/ai_gateway_security.py",
     "security_tests_m8/suites/*",
 ]
