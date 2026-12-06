@@ -451,6 +451,20 @@ What the suite proves, by class:
   precedence.
 - `AiGatewayBootSuite` — web and scheduler refuse a database not at their
   packaged schema head, and another installation's `AI_DEPLOYMENT_ID`.
+- `AiGatewayRotationSuite` — a service-client secret rotation overlap
+  (auth-sdk-m8 3.3.0: two digests per client). On copies of the issuer
+  (fa-auth-m8 ≥ 2.3.0) with a throwaway `t88-rotation` consumer: either secret
+  authenticates on `jti-status` and the service-token exchange, a wrong secret
+  answers exactly as an unknown consumer, three, no or a repeated secret
+  refuses boot, and old → both → new never refuses the secret in use while
+  the retired one is refused. On copies of the gateway web service whose
+  `security-tests` entry is rewritten inside the copy: the same through
+  `/v1/execute`, plus a plaintext entry refused at boot, the start-up log
+  naming the client and never a secret, and `ai_service_clients_rotating`
+  counting the overlap. The running services are never reconfigured; the
+  copies are reached on `app_net`, so `LIVE_TEST_AUTH_BASE` (or
+  `LIVE_TEST_INTERNAL_AUTH_BASE`) and `LIVE_TEST_AI_BASE` name the in-network
+  port and prefix.
 - `AiGatewaySettlementSuite` — a gateway killed after the provider received
   the request settles `charged_uncertain` exactly once under a new scheduler
   lease while the paused former leader commits nothing; a Vault stalled before
@@ -538,6 +552,7 @@ AI gateway suites ([AI Gateway Suite](#ai-gateway-suite)):
 - `AiGatewayPolicySuite`
 - `AiGatewayUserScopeSuite`
 - `AiGatewayBootSuite`
+- `AiGatewayRotationSuite`
 - `AiGatewaySettlementSuite`
 - `AiGatewayReplicaSuite`
 - `AiGatewayRestoreSuite`

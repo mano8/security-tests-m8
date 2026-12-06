@@ -4,14 +4,18 @@
 
 ### Added
 
-- **AI gateway live suite (`run --target ai-gateway`).** Eleven reusable suite
+- **AI gateway live suite (`run --target ai-gateway`).** Twelve reusable suite
   classes for an `ai-gateway-m8` stack run on its own, without the media
   services (`security_tests_m8/suites/ai_gateway.py`, packaged as
   `security_tests_m8/ai_gateway_security.py`): ingress blocks and header
   stripping, the service-client and job-context matrix, provider destinations
   (SSRF at write and call time) and hostile provider answers, stored-secret
   canaries, boundary and data-class policy, personal BYOK, boot refusals on a
-  foreign schema head or installation id, settlement after a killed web
+  foreign schema head or installation id, a service-client secret rotation
+  overlap on the issuer and the gateway (two digests per client, auth-sdk-m8
+  3.3.0 / fa-auth-m8 2.3.0: either secret accepted, no `401` window, the
+  retired secret refused, out-of-bounds lists refused at boot, the overlap
+  logged by client id and counted by `ai_service_clients_rotating`), settlement after a killed web
   process under a fenced scheduler lease, Vault KV write recovery (a
   `replace` interrupted between its KV write and its commit, a write delayed
   past its rollback), two-replica admission races, and snapshot-restore
@@ -34,7 +38,9 @@
   flag, compose project, database names, budget and in-flight values, and on
   Vault KV stacks the service and file holding the learning Vault's root
   token) and `LIVE_TEST_CONTAINER_ENGINE`; the `live_ai_gateway` marker; the `ai_gateway`,
-  `ai_operator`, `ai_world`, `ai_stub` and `ai_replicas` fixtures.
+  `ai_operator`, `ai_world`, `ai_stub` and `ai_replicas` fixtures; the
+  `encode_secret` and `rebase` helpers, and `StackOperator.start_copy`
+  taking a command and environment.
 
 ### Changed
 

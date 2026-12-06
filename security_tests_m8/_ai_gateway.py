@@ -23,6 +23,7 @@ No helper logs a secret, a token or a job context.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -79,6 +80,32 @@ def sql_value(value: str) -> str:
 def canary(label: str) -> str:
     """Return a unique, recognisable secret value for one test credential."""
     return f"t88-{label}-{secrets.token_hex(16)}"
+
+
+def encode_secret(secret: str) -> str:
+    """Return ``secret`` in the portable ``sha256$<salt_hex>$<digest_hex>`` form.
+
+    The salted-digest encoding both the issuer's ``PRIVATE_API_CONSUMERS`` and
+    the gateway's ``AI_SERVICE_CLIENTS`` store (auth-sdk-m8's documented
+    format): SHA-256 over a random 16-byte salt followed by the UTF-8 secret.
+    """
+    salt = secrets.token_bytes(16)
+    digest = hashlib.sha256(salt + secret.encode("utf-8")).hexdigest()
+    return f"sha256${salt.hex()}${digest}"
+
+
+def rebase(base: str, address: str) -> tuple[str, dict[str, str]]:
+    """Point ``base`` at one container's ``address``; keep its port and path.
+
+    Returns the new base and the ``Host`` header that names the configured
+    host, so the container's allowed-hosts check accepts the request.
+    """
+    parts = urlsplit(base)
+    port = f":{parts.port}" if parts.port else ""
+    return (
+        f"{parts.scheme}://{address}{port}{parts.path}",
+        {"Host": f"{parts.hostname}{port}"},
+    )
 
 
 def short_id() -> str:
@@ -240,11 +267,8 @@ class GatewayClient:
         the configured host name in ``Host`` so its ``ALLOWED_HOSTS`` accepts
         the request.
         """
-        parts = urlsplit(self.base)
         client = GatewayClient(self.config)
-        port = f":{parts.port}" if parts.port else ""
-        client.base = f"{parts.scheme}://{address}{port}{parts.path}"
-        client.host_header = {"Host": f"{parts.hostname}{port}"}
+        client.base, client.host_header = rebase(self.base, address)
         return client
 
     def url(self, path: str) -> str:
@@ -651,9 +675,16 @@ class StackOperator:
         assert not isinstance(result, str)
         return result
 
-    def start_copy(self, service: str, name: str) -> str:
+    def start_copy(
+        self,
+        service: str,
+        name: str,
+        *,
+        command: Sequence[str] | None = None,
+        env: dict[str, str] | None = None,
+    ) -> str:
         """Start a detached copy of ``service``; return its id (see :meth:`clone`)."""
-        result = self.clone(service, name, detach=True)
+        result = self.clone(service, name, command=command, env=env, detach=True)
         assert isinstance(result, str)
         return result
 
@@ -727,6 +758,11 @@ class StackOperator:
             )
         finally:
             self.remove(container)
+
+    def copy_logs(self, container: str) -> str:
+        """Return every log line of one copy this operator started."""
+        result = self._run(["logs", container], check=False)
+        return f"{result.stdout}{result.stderr}"
 
     def remove(self, container: str) -> None:
         """Force-remove a container this operator started."""

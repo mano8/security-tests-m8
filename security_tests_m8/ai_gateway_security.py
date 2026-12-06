@@ -16,6 +16,7 @@ from security_tests_m8.suites import (
     AiGatewayPolicySuite,
     AiGatewayReplicaSuite,
     AiGatewayRestoreSuite,
+    AiGatewayRotationSuite,
     AiGatewaySecretsSuite,
     AiGatewaySettlementSuite,
     AiGatewayUserScopeSuite,
@@ -48,6 +49,10 @@ class TestAiGatewayUserScope(AiGatewayUserScopeSuite):
 
 
 class TestAiGatewayBoot(AiGatewayBootSuite):
+    pass
+
+
+class TestAiGatewayRotation(AiGatewayRotationSuite):
     pass
 
 

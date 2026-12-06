@@ -73,6 +73,7 @@ def test_every_exported_suite_is_selected_by_the_live_marker() -> None:
                 "AiGatewayPolicySuite",
                 "AiGatewayUserScopeSuite",
                 "AiGatewayBootSuite",
+                "AiGatewayRotationSuite",
                 "AiGatewaySettlementSuite",
                 "AiGatewayReplicaSuite",
                 "AiGatewayRestoreSuite",

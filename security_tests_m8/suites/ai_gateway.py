@@ -37,9 +37,12 @@ Run:
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import re
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,9 +55,11 @@ from security_tests_m8._ai_gateway import (
     StackOperator,
     VaultOperator,
     canary,
+    encode_secret,
     error_code,
     generate_seed,
     mint_context,
+    rebase,
     require_operator,
     short_id,
     sql_value,
@@ -63,7 +68,11 @@ from security_tests_m8._ai_gateway import (
     wait_for,
 )
 from security_tests_m8._availability import unavailable_reason
-from security_tests_m8._config import get_config
+from security_tests_m8._config import (
+    INTERNAL_CLIENT_HEADER,
+    INTERNAL_TOKEN_HEADER,
+    get_config,
+)
 from security_tests_m8.ai_stub_provider import bearer_fingerprint
 
 _MARKS = [pytest.mark.live, pytest.mark.live_security, pytest.mark.live_ai_gateway]
@@ -1085,6 +1094,420 @@ class AiGatewayBootSuite:
         assert "AI_DEPLOYMENT_ID differs" in _boot_output(result)
 
 
+# ── Service-client secret rotation overlap (T34c, D-06) ───────────────────────
+
+_ISSUER_SERVICE = "auth_user_service"
+_GATEWAY_SERVICE = "ai_gateway"
+_ROTATION_CONSUMER = "t88-rotation"
+_COPY_NETWORK = "app_net"
+_COPY_BOOT_TIMEOUT = 240
+
+#: The issuer copy reads its consumer registry from PRIVATE_API_CONSUMERS: a
+#: file form the stack may use is dropped so the copy's own registry wins.
+_ISSUER_WRAPPER = 'unset PRIVATE_API_CONSUMERS_FILE; exec "$@"'
+
+#: Rewrites one client entry of the gateway copy's AI_SERVICE_CLIENTS into the
+#: copy's own /tmp. T88_SECRETS is a JSON list of encodings; an "@current"
+#: item stands for the encoding the running stack stores, which never leaves
+#: the copy.
+_CLIENTS_REWRITE = """\
+import json, os, sys
+inline = os.environ.get("AI_SERVICE_CLIENTS")
+if inline:
+    clients = json.loads(inline)
+else:
+    with open(os.environ["AI_SERVICE_CLIENTS_FILE"], encoding="utf-8") as stored:
+        clients = json.load(stored)
+entry = clients[os.environ["T88_CLIENT"]]
+held = entry["secret"] if isinstance(entry["secret"], list) else [entry["secret"]]
+entry["secret"] = [
+    held[0] if value == "@current" else value
+    for value in json.loads(os.environ["T88_SECRETS"])
+]
+json.dump(clients, sys.stdout)
+"""
+_GATEWAY_WRAPPER = (
+    'umask 077; python -c "$T88_REWRITE" > /tmp/ai_service_clients.json '
+    "|| exit 97; unset AI_SERVICE_CLIENTS; "
+    'export AI_SERVICE_CLIENTS_FILE=/tmp/ai_service_clients.json; exec "$@"'
+)
+
+
+def _wrapped(operator: StackOperator, service: str, script: str) -> list[str]:
+    return ["sh", "-c", script, "sh", *_service_command(operator, service)]
+
+
+def _issuer_consumers(secret: list[str]) -> str:
+    return json.dumps(
+        {_ROTATION_CONSUMER: {"secret": secret, "scopes": ["introspection"]}}
+    )
+
+
+def _gateway_rewrite(client_id: str, secret: list[str]) -> dict[str, str]:
+    return {
+        "T88_REWRITE": _CLIENTS_REWRITE,
+        "T88_CLIENT": client_id,
+        "T88_SECRETS": json.dumps(secret),
+    }
+
+
+def _answers(url: str, headers: dict[str, str]) -> bool:
+    try:
+        return (
+            requests.get(url, headers=headers, timeout=get_config().timeout).status_code
+            == 200
+        )
+    except requests.RequestException:
+        return False
+
+
+@dataclass
+class _IssuerCopy:
+    """One running copy of the issuer, reached on its own address."""
+
+    operator: StackOperator
+    container: str
+    base: str
+    host: dict[str, str]
+
+    def call(
+        self, route: str, secret: str, client_id: str = _ROTATION_CONSUMER
+    ) -> requests.Response:
+        """POST ``/private/v1/<route>`` as ``client_id`` with ``secret``."""
+        body = {"jti": f"t88-{short_id()}"} if route == "jti-status" else None
+        return requests.post(
+            f"{self.base}/private/v1/{route}",
+            json=body,
+            headers={
+                **self.host,
+                INTERNAL_CLIENT_HEADER: client_id,
+                INTERNAL_TOKEN_HEADER: secret,
+            },
+            timeout=get_config().timeout,
+        )
+
+    def logs(self) -> str:
+        return self.operator.copy_logs(self.container)
+
+
+@contextmanager
+def _issuer_copy(operator: StackOperator, secret: list[str]) -> Iterator[_IssuerCopy]:
+    """Run a copy of the issuer whose only consumer is ``t88-rotation``."""
+    container = operator.start_copy(
+        _ISSUER_SERVICE,
+        f"t88-issuer-{short_id()}",
+        command=_wrapped(operator, _ISSUER_SERVICE, _ISSUER_WRAPPER),
+        env={"PRIVATE_API_CONSUMERS": _issuer_consumers(secret)},
+    )
+    try:
+        base, host = rebase(
+            get_config().private_api_base_url(),
+            operator.address(container, _COPY_NETWORK),
+        )
+        assert wait_for(
+            lambda: _answers(f"{base}/health/", host), _COPY_BOOT_TIMEOUT, 3
+        ), "setup: the issuer copy never answered /health"
+        yield _IssuerCopy(operator, container, base, host)
+    finally:
+        operator.remove(container)
+
+
+@contextmanager
+def _gateway_copy(
+    world: AiWorld, operator: StackOperator, secret: list[str]
+) -> Iterator[tuple[GatewayClient, str]]:
+    """Run a gateway web copy whose suite client holds ``secret``."""
+    container = operator.start_copy(
+        _GATEWAY_SERVICE,
+        f"t88-rotation-{short_id()}",
+        command=_wrapped(operator, _GATEWAY_SERVICE, _GATEWAY_WRAPPER),
+        env=_gateway_rewrite(world.gateway.config.ai_client_id, secret),
+    )
+    try:
+        client = world.gateway.replica(operator.address(container, _COPY_NETWORK))
+        assert wait_for(
+            lambda: _answers(client.url("health/"), client.host_header),
+            _COPY_BOOT_TIMEOUT,
+            3,
+        ), "setup: the gateway copy never answered /health"
+        yield client, container
+    finally:
+        operator.remove(container)
+
+
+def _execute_as(
+    world: AiWorld, client: GatewayClient, secret: str, client_id: str | None = None
+) -> requests.Response:
+    """Execute an embedding on ``client`` as the suite's client with ``secret``."""
+    return client.execute(
+        "embedding",
+        execution_body("embedding", world.profiles["embedding"]),
+        world.context("embedding"),
+        headers={
+            INTERNAL_CLIENT_HEADER: client_id or world.gateway.config.ai_client_id,
+            INTERNAL_TOKEN_HEADER: secret,
+        },
+        client=False,
+    )
+
+
+def _rotating(client: GatewayClient) -> float:
+    """The copy's ``ai_service_clients_rotating`` gauge."""
+    for line in client.metrics().splitlines():
+        if line.startswith("ai_service_clients_rotating "):
+            return float(line.split()[1])
+    raise AssertionError("ai_service_clients_rotating is absent from /metrics")
+
+
+def _assert_secrets_absent(text: str, *values: str) -> None:
+    for value in values:
+        assert value not in text, (
+            "[SECURITY FAIL] a plaintext service-client secret reached a log"
+        )
+
+
+def _boot_refused(result: Any, expected: str, *plaintext: str) -> None:
+    output = _boot_output(result)
+    assert result.returncode != 0, (
+        "[SECURITY FAIL: T34c] a copy started with an out-of-bounds secret list"
+    )
+    assert expected in output, f"boot refused for another reason: {output[-600:]}"
+    _assert_secrets_absent(output, *plaintext)
+
+
+_ISSUER_BOUNDS = [
+    ("three", 3, "got 3"),
+    ("empty", 0, "got 0"),
+    ("repeated", -1, "secret repeats a value"),
+]
+
+_GATEWAY_BOUNDS = [
+    ("three", ["@current", "new", "next"], "during a rotation, not 3"),
+    ("empty", [], "during a rotation, not 0"),
+    ("repeated", ["@current", "@current"], "malformed or repeats a digest"),
+    ("plaintext", ["@current", "plain"], "never in plaintext"),
+]
+
+
+class AiGatewayRotationSuite:
+    """A service-client secret rotates with no 401 window (T34c, D-06).
+
+    auth-sdk-m8 3.3.0 lets a client hold two secret digests, the current and
+    the next. The issuer rows boot copies of fa-auth-m8 whose only private-API
+    consumer is a throwaway ``t88-rotation``; the gateway rows boot copies of
+    the web service whose ``security-tests`` entry is rewritten inside the
+    copy. Neither running service is reconfigured or restarted, and the
+    rotation secrets exist only for the test.
+    """
+
+    def test_o01_issuer_overlap_accepts_either_secret(
+        self, ai_operator: StackOperator | None
+    ) -> None:
+        """SECURITY PASS: with two digests held, the old and the new secret both
+        authenticate the same consumer on jti-status and the service-token
+        exchange; start-up names the consumer, never a secret."""
+        operator = require_operator(ai_operator)
+        old, new = canary("issuer-old"), canary("issuer-new")
+        with _issuer_copy(operator, [encode_secret(old), encode_secret(new)]) as issuer:
+            for secret in (old, new):
+                status = issuer.call("jti-status", secret)
+                assert status.status_code == 200, status.text[:200]
+                assert "active" in status.json()
+                token = issuer.call("service-token", secret)
+                assert token.status_code == 200, token.text[:200]
+                assert token.json()["scope"] == "introspection"
+            logs = issuer.logs()
+        assert "rotation overlap" in logs and _ROTATION_CONSUMER in logs, (
+            "the issuer did not report the consumer held in a rotation overlap"
+        )
+        _assert_secrets_absent(logs, old, new)
+
+    def test_o02_issuer_wrong_secret_and_unknown_client_answer_alike(
+        self, ai_operator: StackOperator | None
+    ) -> None:
+        """SECURITY PASS: during an overlap a third secret is refused, and it
+        answers exactly as an unknown consumer does (no id probing)."""
+        operator = require_operator(ai_operator)
+        old, new = canary("issuer-old"), canary("issuer-new")
+        with _issuer_copy(operator, [encode_secret(old), encode_secret(new)]) as issuer:
+            for route in ("jti-status", "service-token"):
+                wrong = issuer.call(route, canary("issuer-wrong"))
+                unknown = issuer.call(route, old, client_id=f"t88-unknown-{short_id()}")
+                assert wrong.status_code == unknown.status_code == 401, (
+                    f"[SECURITY FAIL: T34c] {route}: wrong secret "
+                    f"{wrong.status_code}, unknown client {unknown.status_code}"
+                )
+                assert wrong.json() == unknown.json(), (
+                    f"[SECURITY FAIL: T34c] {route} tells a wrong secret from an "
+                    "unknown consumer"
+                )
+
+    @pytest.mark.parametrize(
+        ("label", "count", "expected"),
+        _ISSUER_BOUNDS,
+        ids=[case[0] for case in _ISSUER_BOUNDS],
+    )
+    def test_o03_issuer_refuses_an_out_of_bounds_secret_list(
+        self, ai_operator: StackOperator | None, label: str, count: int, expected: str
+    ) -> None:
+        """SECURITY PASS: three secrets, none or a repeated one → boot refused."""
+        operator = require_operator(ai_operator)
+        plaintext = [canary(f"issuer-{index}") for index in range(max(count, 1))]
+        encoded = [encode_secret(value) for value in plaintext]
+        secret = encoded[:count] if count >= 0 else [encoded[0], encoded[0]]
+        result = operator.run_copy(
+            _ISSUER_SERVICE,
+            f"t88-issuer-bounds-{label}-{short_id()}",
+            command=_wrapped(operator, _ISSUER_SERVICE, _ISSUER_WRAPPER),
+            env={"PRIVATE_API_CONSUMERS": _issuer_consumers(secret)},
+            timeout=_COPY_BOOT_TIMEOUT,
+        )
+        _boot_refused(result, expected, *plaintext)
+
+    def test_o04_issuer_rotation_has_no_401_window(
+        self, ai_operator: StackOperator | None
+    ) -> None:
+        """SECURITY PASS: old → both → new. The secret the consumer sends is
+        accepted at every step, and the retired secret is refused at the end."""
+        operator = require_operator(ai_operator)
+        old, new = canary("issuer-old"), canary("issuer-new")
+        old_digest, new_digest = encode_secret(old), encode_secret(new)
+        with _issuer_copy(operator, [old_digest]) as issuer:
+            assert issuer.call("jti-status", old).status_code == 200
+            assert issuer.call("jti-status", new).status_code == 401
+        with _issuer_copy(operator, [old_digest, new_digest]) as issuer:
+            # The consumer switches here: before and after its switch the
+            # secret it sends is accepted.
+            assert issuer.call("jti-status", old).status_code == 200
+            assert issuer.call("jti-status", new).status_code == 200
+        with _issuer_copy(operator, [new_digest]) as issuer:
+            assert issuer.call("jti-status", new).status_code == 200
+            retired = issuer.call("jti-status", old)
+            assert retired.status_code == 401, (
+                "[SECURITY FAIL: T34c] the retired secret still authenticates "
+                f"({retired.status_code})"
+            )
+
+    def test_o05_gateway_overlap_accepts_either_secret(
+        self, ai_world: AiWorld, ai_stub: Any, ai_operator: StackOperator | None
+    ) -> None:
+        """SECURITY PASS: with the current and a next digest held, both secrets
+        execute; a third is refused like an unknown client and reaches no
+        provider; start-up names the client, never a secret."""
+        operator = require_operator(ai_operator)
+        current = str(ai_world.gateway.config.ai_client_secret)
+        new = canary("gateway-new")
+        with _gateway_copy(ai_world, operator, ["@current", encode_secret(new)]) as (
+            client,
+            container,
+        ):
+            for secret in (current, new):
+                response = _execute_as(ai_world, client, secret)
+                assert response.status_code == 200, response.text[:300]
+            mark = ai_stub.mark()
+            _assert_refused(
+                _execute_as(ai_world, client, canary("gateway-wrong")),
+                "unauthorized",
+                401,
+            )
+            _assert_refused(
+                _execute_as(ai_world, client, new, f"t88-unknown-{short_id()}"),
+                "unauthorized",
+                401,
+            )
+            _assert_no_provider_request(ai_world, mark)
+            logs = operator.copy_logs(container)
+        assert ai_world.gateway.config.ai_client_id in logs and (
+            "hold two secret digests" in logs
+        ), "the gateway did not report the client held in a rotation overlap"
+        _assert_secrets_absent(logs, current, new)
+
+    @pytest.mark.parametrize(
+        ("label", "secret", "expected"),
+        _GATEWAY_BOUNDS,
+        ids=[case[0] for case in _GATEWAY_BOUNDS],
+    )
+    def test_o06_gateway_refuses_an_out_of_bounds_secret_list(
+        self,
+        ai_world: AiWorld,
+        ai_operator: StackOperator | None,
+        label: str,
+        secret: list[str],
+        expected: str,
+    ) -> None:
+        """SECURITY PASS: three digests, none, a repeated one or a plaintext
+        secret in a client's list → boot refused (T34c)."""
+        operator = require_operator(ai_operator)
+        plain = canary("gateway-plain")
+        listed = [
+            plain
+            if item == "plain"
+            else item
+            if item == "@current"
+            else encode_secret(canary(f"gateway-{item}"))
+            for item in secret
+        ]
+        result = operator.run_copy(
+            _GATEWAY_SERVICE,
+            f"t88-gateway-bounds-{label}-{short_id()}",
+            command=_wrapped(operator, _GATEWAY_SERVICE, _GATEWAY_WRAPPER),
+            env=_gateway_rewrite(ai_world.gateway.config.ai_client_id, listed),
+            timeout=_COPY_BOOT_TIMEOUT,
+        )
+        _boot_refused(
+            result, expected, plain, str(ai_world.gateway.config.ai_client_secret)
+        )
+
+    def test_o07_gateway_rotation_has_no_401_window(
+        self, ai_world: AiWorld, ai_stub: Any, ai_operator: StackOperator | None
+    ) -> None:
+        """SECURITY PASS: current → both → new on the gateway. The secret the
+        client sends executes at every step; once the old digest is removed
+        the retired secret is refused."""
+        operator = require_operator(ai_operator)
+        current = str(ai_world.gateway.config.ai_client_secret)
+        new = canary("gateway-new")
+        new_digest = encode_secret(new)
+        response = _execute_as(ai_world, ai_world.gateway, current)
+        assert response.status_code == 200, response.text[:300]
+        with _gateway_copy(ai_world, operator, ["@current", new_digest]) as (
+            client,
+            _,
+        ):
+            for secret in (current, new):
+                response = _execute_as(ai_world, client, secret)
+                assert response.status_code == 200, response.text[:300]
+        with _gateway_copy(ai_world, operator, [new_digest]) as (client, _):
+            response = _execute_as(ai_world, client, new)
+            assert response.status_code == 200, response.text[:300]
+            mark = ai_stub.mark()
+            _assert_refused(_execute_as(ai_world, client, current), "unauthorized", 401)
+            _assert_no_provider_request(ai_world, mark)
+
+    def test_o08_gateway_metrics_count_the_rotating_clients(
+        self, ai_world: AiWorld, ai_operator: StackOperator | None
+    ) -> None:
+        """OBSERVABILITY: ``ai_service_clients_rotating`` is 1 on a copy that
+        holds two digests for the suite's client and 0 once it holds one, so
+        an overlap left in place is visible to the scrape (a count, no label).
+        """
+        operator = require_operator(ai_operator)
+        if not ai_world.gateway.config.ai_metrics_credential:
+            pytest.skip("the gauge row needs LIVE_TEST_AI_METRICS_CREDENTIAL")
+        new_digest = encode_secret(canary("gateway-new"))
+        with _gateway_copy(ai_world, operator, ["@current", new_digest]) as (
+            client,
+            _,
+        ):
+            overlapping = _rotating(client)
+        with _gateway_copy(ai_world, operator, [new_digest]) as (client, _):
+            settled = _rotating(client)
+        assert (overlapping, settled) == (1.0, 0.0), (
+            f"ai_service_clients_rotating: {overlapping} in the overlap, "
+            f"{settled} after it"
+        )
+
+
 # ── Execution sequence and settlement (S-13, D-24, D-42) ──────────────────────
 
 
@@ -1909,6 +2332,7 @@ class AiGatewayRestoreSuite:
 setattr(AiGatewayIngressSuite, "pytestmark", list(_MARKS))
 for _suite in (
     AiGatewayBootSuite,
+    AiGatewayRotationSuite,
     AiGatewaySettlementSuite,
     AiGatewayVaultKvSuite,
     AiGatewayReplicaSuite,
@@ -1929,6 +2353,7 @@ __all__ = [
     "AiGatewayPolicySuite",
     "AiGatewayReplicaSuite",
     "AiGatewayRestoreSuite",
+    "AiGatewayRotationSuite",
     "AiGatewaySecretsSuite",
     "AiGatewaySettlementSuite",
     "AiGatewayUserScopeSuite",
