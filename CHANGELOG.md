@@ -23,8 +23,20 @@ Metadata, release-workflow and dependency release. No suite or API change.
   `anchore/sbom-action` 0.24.2 → 0.24.4.
 - **Dev constraints** (Dependabot #30, #31, #32, #33, #34), moved narrowly
   with `pip-compile --upgrade-package`: `coverage` 7.16.2, `pyparsing`
-  3.3.3, `ruff` 0.16.9 (also the `dev` pin), `filelock` 4.0.5 (via
-  `cachecontrol`, dev only), `urllib3` 2.8.0.
+  3.3.3, `ruff` 0.16.9 (also the `dev` pin), `filelock` 4.3.0 (via
+  `cachecontrol`, dev only; Dependabot proposed 4.0.5, which `pip-audit`
+  flags under CVE-2026-144388), `urllib3` 2.8.0.
+
+### Security
+
+`pip-audit -r constraints-all.txt` reported known vulnerabilities in the
+pinned snapshot. Moved narrowly with `pip-compile --upgrade-package`:
+
+- **PyJWT `2.14.0` → `2.15.1`**: PYSEC-2026-4141, PYSEC-2026-4183.
+- **certifi `2026.7.22` → `2026.10.18`**: GHSA-6q48-6c7w-9gw2 (critical).
+- **filelock `4.0.5` → `4.3.0`**: CVE-2026-144388 and the advisories fixed
+  in 4.0.9 / 4.2.1 / 4.2.12.
+- **msgpack `1.2.2` → `1.2.3`**.
 
 ### Fixed
 
