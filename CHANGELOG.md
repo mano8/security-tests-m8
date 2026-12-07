@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **AI gateway external host allowlist rows** (ai-gateway-m8 `T34e`, plan
+  `T88`), in `AiGatewayDestinationSuite`:
+  - `d07`: under production, an external provider whose host the gateway's
+    `AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS` does not list is refused at write
+    (`422`, naming the variable);
+  - `d08` (container access): two refused writes, one carrying userinfo, add
+    two `provider.destination_refused` audit rows, one with the host; the
+    userinfo canary is absent from the database dump; with a metrics
+    credential, `ai_destination_alerts{event="destination_refused"}` rises
+    by two.
+
+### Changed
+
+- `d02` is now `test_d02_external_name_resolving_private_never_called`. An
+  external provider naming the stack's internal database service passes when
+  refused at write (a gateway that lists its external hosts, `T34e`) or, when
+  accepted outside production, refused at call time with nothing dispatched.
+  A production gateway that accepts it fails the row. Before, the row's setup
+  assumed the write succeeded, so it errored against a gateway with the list
+  set.
+
 ## 0.8.0 — unreleased
 
 ### Added

@@ -434,7 +434,11 @@ What the suite proves, by class:
   capability or profile, a tampered signature, an unregistered or foreign key,
   an oversized header, a user JWT on an execution route.
 - `AiGatewayDestinationSuite` — SSRF destinations refused at write time and at
-  call time, the endpoint frozen once a credential exists, a decompression bomb
+  call time, an external provider naming an internal service never called,
+  under production an external host the deployment does not list
+  (`AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`) refused at write, audited as
+  `provider.destination_refused` without its URL and counted by
+  `ai_destination_alerts`, the endpoint frozen once a credential exists, a decompression bomb
   and over-deep JSON refused typed, the schema refusing boundary and
   credential-scope changes, the runtime role unable to rewrite audit rows.
 - `AiGatewaySecretsSuite` and the user-scope canary row — a used, rotated key

@@ -517,6 +517,52 @@ _SSRF_DESTINATIONS = [
 ]
 
 
+def _unlisted_host() -> str:
+    """An external host no stack lists, under a reserved TLD (RFC 2606)."""
+    return f"t88-unlisted-{short_id()}.example.net"
+
+
+def _post_external(
+    world: AiWorld, host: str, userinfo: str | None = None
+) -> requests.Response:
+    """POST an external provider for ``host``, optionally with userinfo."""
+    netloc = host if userinfo is None else f"t88:{userinfo}@{host}"
+    return world.admin.request(
+        "POST",
+        "admin/providers",
+        {
+            "name": f"t88-unlisted-{short_id()}",
+            "provider_type": "openai_compatible",
+            "base_url": f"https://{netloc}/v1",
+            "auth_type": "bearer",
+            "boundary": "external",
+        },
+    )
+
+
+def _refusal_rows(operator: StackOperator, database: str) -> int:
+    """How many ``provider.destination_refused`` audit rows exist."""
+    out = operator.psql(
+        database,
+        "SELECT count(*) FROM ai_admin_audit "
+        "WHERE action = 'provider.destination_refused'",
+    ).stdout
+    return int(out.strip())
+
+
+_REFUSED_ALERT = 'ai_destination_alerts_total{event="destination_refused"}'
+
+
+def _destination_alerts(world: AiWorld) -> float | None:
+    """The refused-destination alert count, when metrics are readable."""
+    if not world.gateway.config.ai_metrics_credential:
+        return None
+    for line in world.gateway.metrics().splitlines():
+        if line.startswith(_REFUSED_ALERT + " "):
+            return float(line.split()[-1])
+    return 0.0
+
+
 class AiGatewayDestinationSuite:
     """Provider destinations and hostile provider answers (S-02, D-20)."""
 
@@ -545,12 +591,36 @@ class AiGatewayDestinationSuite:
             f"was accepted ({response.status_code})"
         )
 
-    def test_d02_external_name_resolving_private_refused_at_call_time(
+    def test_d02_external_name_resolving_private_never_called(
         self, ai_world: AiWorld
     ) -> None:
-        """SECURITY PASS: every resolved answer is checked before each call."""
+        """SECURITY PASS: an external provider naming an internal service is never
+        called. A stack that lists its external hosts (required under production,
+        T34e) refuses the write; otherwise every resolved answer is checked
+        before the call."""
         config = ai_world.gateway.config
-        provider_id = ai_world.provider(f"https://{config.ai_db_service}", "external")
+        written = ai_world.admin.request(
+            "POST",
+            "admin/providers",
+            {
+                "name": f"t88-private-{short_id()}",
+                "provider_type": "openai_compatible",
+                "base_url": f"https://{config.ai_db_service}",
+                "auth_type": "bearer",
+                "boundary": "external",
+            },
+        )
+        if written.status_code in (400, 422):
+            return  # refused at write: the provider never exists
+        assert written.status_code in (200, 201), (
+            f"setup: POST admin/providers answered {written.status_code}: "
+            f"{written.text[:300]}"
+        )
+        assert not config.ai_production, (
+            "[SECURITY FAIL: T34e] a production gateway accepted an external "
+            f"provider naming the internal service {config.ai_db_service!r}"
+        )
+        provider_id = str(written.json()["id"])
         model_id = ai_world.model(provider_id, ("embedding",))
         credential_id, _ = ai_world.credential(
             provider_id=provider_id, key=canary("ssrf"), accepted=False
@@ -571,6 +641,62 @@ class AiGatewayDestinationSuite:
             f"address was called: {response.status_code} {response.text[:200]}"
         )
         assert ai_world.dispatched(claims.job_ref) is not True
+
+    def test_d07_unlisted_external_host_refused_at_write(
+        self, ai_world: AiWorld
+    ) -> None:
+        """SECURITY PASS: under production a superuser session cannot add an
+        external destination the deployment does not list (T34e)."""
+        if not ai_world.gateway.config.ai_production:
+            pytest.skip("the external host list is required under production only")
+        host = _unlisted_host()
+        response = _post_external(ai_world, host)
+        assert response.status_code == 422, (
+            f"[SECURITY FAIL: T34e] external provider {host!r} was accepted "
+            f"({response.status_code})"
+        )
+        assert "AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS" in response.text
+
+    def test_d08_refused_destination_audited_and_alerted(
+        self, ai_world: AiWorld, ai_operator: StackOperator | None
+    ) -> None:
+        """SECURITY PASS: a refused destination leaves an audit row and an alert,
+        never the URL it was sent with (T34e)."""
+        operator = require_operator(ai_operator)
+        config = ai_world.gateway.config
+        if not config.ai_production:
+            pytest.skip("the external host list is required under production only")
+        before = _destination_alerts(ai_world)
+        refused_before = _refusal_rows(operator, config.ai_db_name)
+        host = _unlisted_host()
+        secret = canary("userinfo")
+        response = _post_external(ai_world, host)
+        leaky = _post_external(ai_world, host, userinfo=secret)
+        assert response.status_code == 422 and leaky.status_code == 422
+        audited = operator.psql(
+            config.ai_db_name,
+            "SELECT count(*) FROM ai_admin_audit "  # nosec B608 - sql_value
+            "WHERE action = 'provider.destination_refused' "
+            f"AND metadata->>'host' = '{sql_value(host)}'",
+        ).stdout
+        assert int(audited.strip()) == 1, (
+            f"[SECURITY FAIL: T34e] the refused write of {host!r} was audited "
+            f"{audited.strip()} times, not once"
+        )
+        refused_after = _refusal_rows(operator, config.ai_db_name)
+        assert refused_after == refused_before + 2, (
+            "[SECURITY FAIL: T34e] two refused writes left "
+            f"{refused_after - refused_before} audit rows"
+        )
+        assert secret not in operator.pg_dump(config.ai_db_name), (
+            "[SECURITY FAIL: S-01] a refused URL's userinfo reached the database"
+        )
+        if before is not None:
+            after = _destination_alerts(ai_world)
+            assert after is not None and after >= before + 2, (
+                "[SECURITY FAIL: T34e] ai_destination_alerts{event="
+                f'"destination_refused"}} moved {before} -> {after}, not by 2'
+            )
 
     def test_d03_endpoint_frozen_after_a_credential_exists(
         self, ai_world: AiWorld
