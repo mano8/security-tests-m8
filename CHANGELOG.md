@@ -25,6 +25,16 @@
   assumed the write succeeded, so it errored against a gateway with the list
   set.
 
+### Fixed
+
+- `d08` no longer errors before its first assertion. It passed the full
+  `t88-unlisted-<id>.example.net` host to `sql_value`, whose guard admits no
+  dot, so every production run raised `ValueError: refused SQL value`. The
+  audit query now passes the generated label through `sql_value` and appends
+  the reserved `.example.net` suffix as a literal. The guard is unchanged.
+  Found by the first live run of `d08`, on the `ai-gateway-m8` 0.2.0
+  candidate.
+
 ## 0.8.0 — unreleased
 
 ### Added

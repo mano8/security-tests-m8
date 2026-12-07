@@ -673,11 +673,15 @@ class AiGatewayDestinationSuite:
         response = _post_external(ai_world, host)
         leaky = _post_external(ai_world, host, userinfo=secret)
         assert response.status_code == 422 and leaky.status_code == 422
+        # sql_value admits no dot: the generated label goes through it, and the
+        # reserved suffix is a literal.
+        label, _, suffix = host.partition(".")
+        assert suffix == "example.net"
         audited = operator.psql(
             config.ai_db_name,
             "SELECT count(*) FROM ai_admin_audit "  # nosec B608 - sql_value
             "WHERE action = 'provider.destination_refused' "
-            f"AND metadata->>'host' = '{sql_value(host)}'",
+            f"AND metadata->>'host' = '{sql_value(label)}.example.net'",
         ).stdout
         assert int(audited.strip()) == 1, (
             f"[SECURITY FAIL: T34e] the refused write of {host!r} was audited "
