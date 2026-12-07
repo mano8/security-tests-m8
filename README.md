@@ -369,6 +369,11 @@ There is deliberately no fallback route. A guessed path that a consumer does not
 `ai-gateway-m8` stack on its own, without the media services. Install the
 `ai` extra: it signs job contexts through `ai-sdk-m8`'s public primitive.
 
+It targets `ai-gateway-m8` 0.2.0 or later. Under production, `d07` and `d08`
+need the gateway's external host list (`AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS`,
+first in 0.2.0); a 0.1.0 gateway accepts any external host, so both fail
+against it.
+
 ```bash
 pip install "security-tests-m8[ai]"
 security-tests-m8 run --target ai-gateway --env-file ai-gateway.env --include-destructive
