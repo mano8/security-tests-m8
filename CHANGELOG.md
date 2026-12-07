@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-07
+
+Run live before release against `ai-gateway-m8` 0.2.0 (`main` `c06c18f`) on
+its four compose stacks: `postgres_m8` 100 passed and 5 skipped (production
+or Vault rows), `encrypted_db_m8` 103 passed and 2 skipped (Vault rows),
+`vault_transit_m8` 104 passed and 1 skipped (the Vault KV row),
+`vault_kv_m8` 105 passed.
 
 ### Added
 
@@ -34,8 +40,17 @@
   the reserved `.example.net` suffix as a literal. The guard is unchanged.
   Found by the first live run of `d08`, on the `ai-gateway-m8` 0.2.0
   candidate.
+- The 0.8.0 entry below carries its release date; it shipped headed
+  "unreleased".
 
-## 0.8.0 — unreleased
+### Documentation
+
+- README *AI Gateway Suite*: the suite targets `ai-gateway-m8` 0.2.0 or
+  later. Under production, `d07` and `d08` need the gateway's
+  `AI_PROVIDER_ALLOWED_EXTERNAL_HOSTS` (first in 0.2.0) and fail against
+  0.1.0.
+
+## 0.8.0 — 2026-12-07
 
 ### Added
 
