@@ -1,21 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 — 2026-12-14
+
+Run live before release against `reparto-docente-m8` `dev_reparto_m8`
+(PR #58 branch, `METRICS_ENABLED=true`), plugin armed: `test_f2_01[user]`
+and `[reparto]` passed, `[media]`, `[prompt]` and `[ai]` skipped (not served
+by that stack). With `!PathPrefix(`/reparto/metrics`)` removed on the
+running Traefik, `test_f2_01[reparto]` failed (`Got 200 '# HELP ...'`).
 
 ### Changed
 
-- **Metrics exposure is asserted per prefix** (red-team `R6b`).
-  `MetricsAPISuite.test_f2_01` was written for `/user/metrics` only, which
-  let `/reparto/metrics` stay public (`R6`). It now runs once per prefix in
-  the new `LIVE_TEST_METRICS_PUBLIC_PREFIXES` (default
-  `user,media,prompt,reparto,ai`). It also accepts only Traefik's own bare
-  `404 page not found`. Before, a correct exclusion was turned into a skip by
-  the availability guard, and an application `404` (a service with
-  `METRICS_ENABLED=false`) passed although the router forwarded the path.
-  A prefix whose public `/<prefix>/health/` is itself a proxy 404 is not
-  served by that stack, and is skipped.
-- `unguarded()` moves from `_ai_gateway` to `_availability`, so the
-  universal suites can disarm the guard without the AI gateway helpers.
+- **Metrics exposure is asserted per public prefix** (red-team `R6b`).
+  `MetricsAPISuite.test_f2_01` probed `/user/metrics` only, which let
+  `/reparto/metrics` stay public (`R6`). It now runs once per prefix of the
+  new `LIVE_TEST_METRICS_PUBLIC_PREFIXES` (default
+  `user,media,prompt,reparto,ai`); the test name is unchanged.
+  - **Pass** means a `404` the service did not produce: Traefik's bare
+    `404 page not found`, or the HTML `404` of a frontend catch-all router
+    (as on `fa-ui-m8` `dev_ui_m8`). A JSON answer means the service saw
+    the request, so a service `404` (`METRICS_ENABLED=false`), a `401` from
+    a scrape guard and a `200` metrics body all fail.
+  - **Positive control:** an unknown random path under the same prefix. When
+    no service answers it with JSON, the stack does not serve that prefix
+    and the case is skipped, not passed. TLS and connection failures skip.
+  - The probes run with the availability guard disarmed. Before, the guard
+    turned a correct Traefik `404` into a skip, so the old check could only
+    ever pass on a service `404`, which is the insecure case.
+  - **Upgrade impact:** a stack whose public router still forwards
+    `/<prefix>/metrics` for a served prefix now fails `test_f2_01`, where
+    0.9.0 passed or skipped. Narrow the prefixes with
+    `LIVE_TEST_METRICS_PUBLIC_PREFIXES` only for a prefix that is
+    deliberately not a FastAPI service.
+- **Config:** `LiveTestConfig.metrics_public_prefixes` and
+  `metrics_public_url(prefix)`; prefixes are normalised (slashes and blanks
+  stripped, duplicates dropped).
+- `unguarded()` moves from `_ai_gateway` to `_availability` (both private),
+  so the universal suites can disarm the guard without the AI gateway
+  helpers.
 
 ## 0.9.0 — 2026-12-07
 
