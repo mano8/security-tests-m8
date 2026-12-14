@@ -87,11 +87,28 @@ def _env_url(name: str) -> str | None:
     return os.getenv(name, "").rstrip("/") or None
 
 
+def _env_csv(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return tuple(raw.split(","))
+
+
+def _normalize_prefixes(prefixes: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """Strip slashes and blanks from path prefixes, keeping first-seen order."""
+    cleaned = (prefix.strip().strip("/") for prefix in prefixes)
+    return tuple(dict.fromkeys(prefix for prefix in cleaned if prefix))
+
+
 DEFAULT_PLACEHOLDER_VALUE = "changethis"
 
 INTERNAL_TOKEN_HEADER = "X-Internal-Token"
 INTERNAL_CLIENT_HEADER = "X-Internal-Client"
 STUB_CONTROL_HEADER = "X-Stub-Control"
+
+#: Public path prefixes whose ``<prefix>/metrics`` the public router must
+#: refuse: auth, media, prompt, reparto and the AI gateway.
+DEFAULT_METRICS_PUBLIC_PREFIXES = ("user", "media", "prompt", "reparto", "ai")
 
 _FIELD_ENV_NAMES = {
     "auth_base_url": ("LIVE_TEST_AUTH_BASE",),
@@ -117,6 +134,7 @@ _FIELD_ENV_NAMES = {
     "cross_service_endpoints": ("LIVE_TEST_CROSS_SERVICE_ENDPOINTS",),
     "media_public_prefix": ("LIVE_TEST_MEDIA_PUBLIC_PREFIX",),
     "media_internal_token": ("LIVE_TEST_MEDIA_INTERNAL_TOKEN",),
+    "metrics_public_prefixes": ("LIVE_TEST_METRICS_PUBLIC_PREFIXES",),
     "api_key": ("LIVE_TEST_API_KEY",),
     "api_key_strict_rate_limit": ("LIVE_TEST_API_KEY_STRICT_RATE_LIMIT",),
     "ai_base_url": ("LIVE_TEST_AI_BASE",),
@@ -205,6 +223,7 @@ class LiveTestConfig:
     cross_service_endpoints: dict[str, str] = field(default_factory=dict)
     media_public_prefix: str = "media"
     media_internal_token: str | None = None
+    metrics_public_prefixes: tuple[str, ...] = DEFAULT_METRICS_PUBLIC_PREFIXES
     api_key: str | None = None
     api_key_strict_rate_limit: bool = False
     ai_base_url: str | None = None
@@ -274,6 +293,9 @@ class LiveTestConfig:
             ),
             media_public_prefix=os.getenv("LIVE_TEST_MEDIA_PUBLIC_PREFIX", "media"),
             media_internal_token=os.getenv("LIVE_TEST_MEDIA_INTERNAL_TOKEN"),
+            metrics_public_prefixes=_env_csv(
+                "LIVE_TEST_METRICS_PUBLIC_PREFIXES", DEFAULT_METRICS_PUBLIC_PREFIXES
+            ),
             api_key=os.getenv("LIVE_TEST_API_KEY"),
             api_key_strict_rate_limit=_env_bool(
                 "LIVE_TEST_API_KEY_STRICT_RATE_LIMIT", False
@@ -319,6 +341,7 @@ class LiveTestConfig:
             protected_endpoints=protected_endpoints,
             cross_service_endpoints=cross_service_endpoints,
             media_public_prefix=self.media_public_prefix.strip("/"),
+            metrics_public_prefixes=_normalize_prefixes(self.metrics_public_prefixes),
             ai_base_url=_strip_url(self.ai_base_url),
             ai_public_prefix=self.ai_public_prefix.strip("/"),
             ai_stub_base_url=_strip_url(self.ai_stub_base_url),
@@ -443,6 +466,18 @@ class LiveTestConfig:
         if self.public_base_url is None:
             return None
         return f"{self.public_base_url}/{self.media_public_prefix}/v1/internal"
+
+    def metrics_public_url(self, prefix: str) -> str | None:
+        """Return ``<public-base>/<prefix>/metrics`` on the public entrypoint.
+
+        Every service mounts its Prometheus scrape endpoint at
+        ``{API_PREFIX}/metrics``. Its public router must exclude that path
+        (red-team ``R6``), so this URL must answer a proxy-layer 404. ``None``
+        when no public entrypoint is configured, so the probe skips.
+        """
+        if self.public_base_url is None:
+            return None
+        return f"{self.public_base_url}/{prefix.strip('/')}/metrics"
 
     def media_internal_headers(self) -> dict[str, str]:
         """Return the worker bearer header for media internal callbacks.

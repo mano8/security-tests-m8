@@ -25,8 +25,7 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,7 +34,6 @@ from urllib.parse import urlsplit
 import pytest
 import requests
 
-from security_tests_m8 import _availability
 from security_tests_m8._ai_operator import StackOperator, short_id
 from security_tests_m8._config import LiveTestConfig
 
@@ -99,23 +97,6 @@ def rebase(base: str, address: str) -> tuple[str, dict[str, str]]:
         f"{parts.scheme}://{address}{port}{parts.path}",
         {"Host": f"{parts.hostname}{port}"},
     )
-
-
-@contextmanager
-def unguarded() -> Iterator[None]:
-    """Disarm the availability guard for probes that expect a proxy ``404``.
-
-    A public router that refuses a path answers Traefik's bare ``404 page not
-    found`` — the very body the guard reads as "no route to the backend". An
-    ingress probe asserts that answer, so it must see it; each such probe pairs
-    it with a positive control on the same router.
-    """
-    active = _availability.guard_active()
-    _availability.set_guard_active(False)
-    try:
-        yield
-    finally:
-        _availability.set_guard_active(active)
 
 
 def require_ai_target(config: LiveTestConfig) -> None:

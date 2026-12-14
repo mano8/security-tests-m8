@@ -60,7 +60,6 @@ from security_tests_m8._ai_gateway import (
     rebase,
     sql_value,
     tamper,
-    unguarded,
 )
 from security_tests_m8._ai_operator import (
     StackOperator,
@@ -69,7 +68,7 @@ from security_tests_m8._ai_operator import (
     short_id,
     wait_for,
 )
-from security_tests_m8._availability import unavailable_reason
+from security_tests_m8._availability import unavailable_reason, unguarded
 from security_tests_m8._config import (
     INTERNAL_CLIENT_HEADER,
     INTERNAL_TOKEN_HEADER,
