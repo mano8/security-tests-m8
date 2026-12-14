@@ -30,6 +30,7 @@ from typing import Any, cast
 import pytest
 import requests
 
+from security_tests_m8._availability import unguarded
 from security_tests_m8._client import (
     AUTH_BASE,
     SVC_BASE,
@@ -720,35 +721,86 @@ class PrivateAPISuite:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _public_get_unguarded(url: str) -> requests.Response:
+    """GET a public-edge URL with the availability guard disarmed.
+
+    A refused path answers Traefik's bare ``404 page not found``, which the
+    guard would otherwise turn into a skip. TLS or connection failures skip:
+    an unreachable edge proves nothing about its routing.
+    """
+    try:
+        with unguarded():
+            return requests.get(
+                url, timeout=TIMEOUT, verify=get_config().public_tls_verify
+            )
+    except requests.exceptions.RequestException as exc:
+        pytest.skip(f"Public entrypoint unreachable at {url}: {type(exc).__name__}")
+
+
+def _answered_by_service(response: requests.Response) -> bool:
+    """Whether the response came from a FastAPI service, not the edge.
+
+    Every service answers JSON, its 404 included (``{"detail": "Not
+    Found"}``). A path the public router refuses gets either Traefik's bare
+    ``404 page not found`` or, on a stack with a frontend catch-all router,
+    the frontend's HTML 404: neither is a JSON object.
+    """
+    try:
+        return isinstance(response.json(), dict)
+    except ValueError:
+        return False
+
+
 class MetricsAPISuite:
     """Category F2 — Prometheus metrics endpoint security.
 
-    /metrics is NOT routed through Traefik's public entrypoint so public
-    requests receive 404.  It is only reachable via the internal api entrypoint
-    (port 9000 from within the Docker network).
+    ``/<prefix>/metrics`` is NOT routed through Traefik's public entrypoint,
+    for every service prefix in ``LIVE_TEST_METRICS_PUBLIC_PREFIXES`` (default
+    ``user,media,prompt,reparto,ai``). It is only reachable via the internal
+    api entrypoint (port 9000 from within the Docker network).
 
-    OPERATOR NOTE: if any test below fails with a non-404 status, it means
-    Traefik is misconfigured — PathPrefix(`/user/metrics`) is missing from the
-    exclusion list in auth-public-router (dynamic_conf.yml).  Add it and restart
-    Traefik.  See the SECURITY CONTRACT comment in dynamic_conf.yml.
+    The assertion is per prefix, not per service, because it was once written
+    for ``/user`` alone and ``/reparto/metrics`` stayed public (red-team ``R6``).
+    It demands a 404 that the service did not produce, not any 404: a service
+    with ``METRICS_ENABLED=false`` answers its own JSON 404, which proves the
+    router forwards the path. The positive control is an unknown path under the
+    same prefix: when the service does not answer it either, the public router
+    does not serve that prefix, and the prefix is skipped rather than passed.
+
+    OPERATOR NOTE: if a test below fails, Traefik is misconfigured —
+    ``!PathPrefix(`/<prefix>/metrics`)`` is missing from that service's public
+    router rule (dynamic_conf.yml). Add it and restart Traefik. See the
+    SECURITY CONTRACT comment beside the router.
     """
 
-    def test_f2_01_metrics_blocked_by_traefik(self):
-        """SECURITY PASS: Traefik must return 404 for public /metrics."""
-        try:
-            r = requests.get(
-                _public_url("user/metrics"),
-                timeout=TIMEOUT,
-                verify=get_config().public_tls_verify,
+    def pytest_generate_tests(self, metafunc: pytest.Metafunc) -> None:
+        """Parametrise ``metrics_prefix`` from the active configuration."""
+        if "metrics_prefix" in metafunc.fixturenames:
+            prefixes = get_config().metrics_public_prefixes
+            metafunc.parametrize("metrics_prefix", prefixes, ids=list(prefixes))
+
+    def test_f2_01_metrics_blocked_by_traefik(self, metrics_prefix: str) -> None:
+        """SECURITY PASS: public ``/<prefix>/metrics`` never reaches the service."""
+        config = get_config()
+        metrics_url = config.metrics_public_url(metrics_prefix)
+        if metrics_url is None:
+            pytest.skip("Public entrypoint checks require LIVE_TEST_PUBLIC_BASE")
+        control_url = (
+            f"{config.public_base_url}/{metrics_prefix}/m8-route-probe-{uuid.uuid4()}"
+        )
+        if not _answered_by_service(_public_get_unguarded(control_url)):
+            pytest.skip(
+                f"/{metrics_prefix} is not routed to a service on the public "
+                f"entrypoint (GET {control_url} got no JSON answer)"
             )
-        except requests.exceptions.SSLError:
-            return
-        assert r.status_code == 404, (
-            "[SECURITY FAIL: TRAEFIK] /user/metrics is publicly routed. "
-            f"from auth-public-router in dynamic_conf.yml. "
-            f"Got {r.status_code}, expected 404. "
-            "Fix: add PathPrefix(`/user/metrics`) to the exclusion list "
-            "and restart Traefik."
+        r = _public_get_unguarded(metrics_url)
+        assert r.status_code == 404 and not _answered_by_service(r), (
+            f"[SECURITY FAIL: TRAEFIK] /{metrics_prefix}/metrics is publicly "
+            f"routed. Got {r.status_code} {r.text[:80]!r}, expected a 404 from the "
+            "edge, not from the service. An application 404 or 401 still means "
+            "the router forwards the path. Fix: add "
+            f"!PathPrefix(`/{metrics_prefix}/metrics`) to the {metrics_prefix} "
+            "public router in dynamic_conf.yml and restart Traefik."
         )
 
     def test_f2_02_metrics_absent_from_openapi(self):

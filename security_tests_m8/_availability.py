@@ -23,6 +23,9 @@ down), so it is a real security signal rather than noise.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import pytest
 import requests
 
@@ -61,6 +64,23 @@ def _typed_application_error(response: requests.Response) -> bool:
     except ValueError:
         return False
     return isinstance(body, dict) and isinstance(body.get("code"), str)
+
+
+@contextmanager
+def unguarded() -> Iterator[None]:
+    """Disarm the availability guard for probes that expect a proxy ``404``.
+
+    A public router that refuses a path answers Traefik's bare ``404 page not
+    found`` — the very body the guard reads as "no route to the backend". An
+    ingress probe asserts that answer, so it must see it; each such probe pairs
+    it with a positive control on the same router.
+    """
+    active = guard_active()
+    set_guard_active(False)
+    try:
+        yield
+    finally:
+        set_guard_active(active)
 
 
 def unavailable_reason(response: requests.Response) -> str | None:

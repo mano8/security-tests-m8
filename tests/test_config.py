@@ -190,6 +190,61 @@ def test_media_internal_headers_carry_worker_bearer() -> None:
     assert config.media_internal_headers() == {"Authorization": "Bearer worker-token"}
 
 
+def test_metrics_public_prefixes_default_to_every_service() -> None:
+    config = LiveTestConfig()
+
+    assert config.metrics_public_prefixes == (
+        "user",
+        "media",
+        "prompt",
+        "reparto",
+        "ai",
+    )
+
+
+def test_metrics_public_prefixes_read_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LIVE_TEST_METRICS_PUBLIC_PREFIXES", " /user/, reparto,,user ")
+
+    config = LiveTestConfig.from_env()
+
+    assert config.metrics_public_prefixes == ("user", "reparto")
+
+
+def test_metrics_public_prefixes_env_unset_keeps_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LIVE_TEST_METRICS_PUBLIC_PREFIXES", raising=False)
+
+    config = LiveTestConfig.from_env()
+
+    assert config.metrics_public_prefixes == LiveTestConfig().metrics_public_prefixes
+
+
+def test_configure_accepts_a_metrics_prefix_list() -> None:
+    config = configure(metrics_public_prefixes=["/reparto/"])
+
+    try:
+        assert config.metrics_public_prefixes == ("reparto",)
+    finally:
+        configure(metrics_public_prefixes=LiveTestConfig().metrics_public_prefixes)
+
+
+def test_metrics_public_url_none_without_public_base() -> None:
+    config = LiveTestConfig(public_base_url=None)
+
+    assert config.metrics_public_url("reparto") is None
+
+
+def test_metrics_public_url_built_from_public_base_and_prefix() -> None:
+    config = LiveTestConfig(public_base_url="https://edge:4430/").normalized()
+
+    assert config.metrics_public_url("/reparto/") == (
+        "https://edge:4430/reparto/metrics"
+    )
+
+
 def test_api_key_defaults_are_opt_out() -> None:
     config = LiveTestConfig()
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Metrics exposure is asserted per prefix** (red-team `R6b`).
+  `MetricsAPISuite.test_f2_01` was written for `/user/metrics` only, which
+  let `/reparto/metrics` stay public (`R6`). It now runs once per prefix in
+  the new `LIVE_TEST_METRICS_PUBLIC_PREFIXES` (default
+  `user,media,prompt,reparto,ai`). It also accepts only Traefik's own bare
+  `404 page not found`. Before, a correct exclusion was turned into a skip by
+  the availability guard, and an application `404` (a service with
+  `METRICS_ENABLED=false`) passed although the router forwarded the path.
+  A prefix whose public `/<prefix>/health/` is itself a proxy 404 is not
+  served by that stack, and is skipped.
+- `unguarded()` moves from `_ai_gateway` to `_availability`, so the
+  universal suites can disarm the guard without the AI gateway helpers.
+
 ## 0.9.0 — 2026-12-07
 
 Run live before release against `ai-gateway-m8` 0.2.0 (`main` `c06c18f`) on
