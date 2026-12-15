@@ -719,9 +719,9 @@ pytest tests/live -m live_hybrid
 These fixtures are available in consumer tests after the package is installed:
 
 - `stack_config`
-- `admin_token`
-- `admin_headers` — session-scoped; one token minted at first use and reused for the whole run
-- `fresh_admin_headers` — function-scoped; logs in for the individual test. Use it whenever the check's subject is that a **valid** token is accepted: on a stack that revokes the previous session at each login, the session-scoped token can be legitimately revoked by the time a later acceptance check runs
+- `admin_token` — function-scoped; the current shared admin token (the one `admin_headers` carries)
+- `admin_headers` — session-scoped; one token minted at first use and reused for the whole run. The dict is kept current in place: when a test logs the admin in again, which supersedes the earlier session on a single-session issuer (such as `fa-auth-m8` 2.4.0), the plugin re-mints the token after that test, so later tests and class-scoped fixtures never present a revoked token. Within the test that logged in, the shared token stays superseded until that test ends
+- `fresh_admin_headers` — function-scoped; logs in for the individual test. Use it whenever the check's subject is that a **valid** token is accepted, or when a test logs the admin in and then needs an admin token in the same test
 - `admin_login`
 - `regular_user` — session-scoped; creates a throwaway `redteam_<hex>@redteam-test.com` non-superuser and deletes it (best-effort, via the admin account) at session teardown
 - `live_jwks_keys`

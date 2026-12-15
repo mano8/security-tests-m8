@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Run live against `fa-ui-m8` `dev_ui_m8` (`fa-auth-m8` 2.4.0, fresh database,
+`main` `b5fcbdf`): 129 passed, 48 skipped, 0 failed. The released 0.10.0 on
+the same stack: 118 passed, 2 failed, 9 errors, all `401 Session revoked`.
+
+### Fixed
+
+- **The shared admin token is re-minted after a test logs the admin in**
+  ([#53](https://github.com/mano8/security-tests-m8/issues/53)).
+  - **Cause:** `admin_headers` is minted once per run, and several checks log
+    the admin in again (`TestAuthAttacks::test_a01`, `fresh_login()`,
+    `fresh_admin_headers`, the JWKS `kid` comparison). On an issuer with
+    single-session semantics, such as `fa-auth-m8` 2.4.0 (S1D), each of
+    those logins supersedes the shared session.
+  - **Effect:** every later route that re-checks the session answered
+    `401 Session revoked`. That was `TestApiKeys` (the `admin_key` fixture
+    and `m12`) and `TestCookieSecurity::test_l06`, a stack failure that was
+    not there.
+  - **Fix:** the request wrapper now reports each successful admin login
+    to `security_tests_m8._admin_session`. After any test whose login
+    superseded the shared token, an autouse fixture re-mints it in place,
+    before the next test and its class-scoped fixtures run.
+  - A failed re-mint warns and is retried after the next test.
+  - `admin_token` is now function-scoped and always returns the token
+    `admin_headers` carries. The tamper checks (`b05`, `b09`, `h05`,
+    `h07`) therefore start from a current token, so a refusal comes from
+    the tampering, never from a revoked session.
+
 ## 0.10.0 — 2026-12-14
 
 Run live before release against `reparto-docente-m8` `dev_reparto_m8`

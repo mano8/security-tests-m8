@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from security_tests_m8 import _availability
+from security_tests_m8._admin_session import ADMIN_SESSION
 from security_tests_m8._ai_fixtures import (  # noqa: F401 - fixtures the plugin registers
     ai_gateway,
     ai_operator,
@@ -376,9 +377,7 @@ def fetch_jwks_concurrently(
     return results
 
 
-@pytest.fixture(scope="session")
-def admin_token() -> str:
-    """Return a fresh admin access token."""
+def _admin_access_token() -> str:
     config = get_config()
     response = requests.post(
         f"{config.auth_base_url}/login/access-token",
@@ -390,9 +389,33 @@ def admin_token() -> str:
 
 
 @pytest.fixture(scope="session")
-def admin_headers(admin_token: str) -> dict[str, str]:
-    """Return Authorization headers for the admin account."""
-    return {"Authorization": f"Bearer {admin_token}"}
+def admin_headers() -> dict[str, str]:
+    """Return Authorization headers for the admin account.
+
+    One token is minted at first use and shared by the whole run. The dict is
+    kept current in place: when a test logs the admin in again, which
+    supersedes the shared session on a single-session issuer,
+    ``_keep_admin_token_current`` re-mints it before the next test.
+    """
+    return ADMIN_SESSION.ensure(_admin_access_token)
+
+
+@pytest.fixture
+def admin_token(admin_headers: dict[str, str]) -> str:
+    """Return the current shared admin access token."""
+    return admin_headers["Authorization"].removeprefix("Bearer ")
+
+
+@pytest.fixture(autouse=True)
+def _keep_admin_token_current() -> Iterator[None]:
+    """Re-mint the shared admin token after a test whose admin login superseded it."""
+    yield
+    try:
+        ADMIN_SESSION.refresh_if_superseded(_admin_access_token)
+    except (AssertionError, requests.RequestException) as exc:
+        # Still marked superseded: retried after the next test. A later check
+        # that needs the token then fails on its own, with the issuer's answer.
+        warnings.warn(f"Could not re-mint the shared admin token: {exc}", stacklevel=1)
 
 
 @pytest.fixture
