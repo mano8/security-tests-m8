@@ -594,7 +594,9 @@ def configure(**kwargs: object) -> LiveTestConfig:
     """Update the module-level live-test configuration."""
     global _CONFIG
     current = _CONFIG
-    data = current.__dict__ | kwargs
+    # Annotated: mypy 2.5 infers dict[str, object] for this union, which
+    # cannot be unpacked into the typed LiveTestConfig fields.
+    data: dict[str, Any] = current.__dict__ | kwargs
     if isinstance(data.get("repo_root"), str):
         data["repo_root"] = Path(str(data["repo_root"])).resolve()
     if isinstance(data.get("deployment_root"), str):
