@@ -44,6 +44,7 @@ ai = [
 dev = [
     "bandit>=1.9.4",
     "mypy>=2.1.0",
+    "lizard==1.26.1",
     "coverage>=7.14.1",
     "pytest-cov>=7.1.0",
     "ruff==0.16.9",
