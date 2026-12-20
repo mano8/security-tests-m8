@@ -7,6 +7,7 @@ import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -229,14 +230,8 @@ def _add_preflight_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the command parser."""
-    parser = argparse.ArgumentParser(
-        prog="security-tests-m8",
-        description="Run reusable FastAPI M8 live security tests.",
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
+def _add_run_command(subparsers: Any) -> None:
+    """Add ``run``: the packaged live suite under pytest."""
     run = subparsers.add_parser(
         "run",
         description="Run the packaged full live security suite with pytest.",
@@ -269,6 +264,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.set_defaults(func=_run)
 
+
+def _add_scan_commands(subparsers: Any) -> None:
+    """Add ``preflight``, its ``scan-env`` alias and ``scan-release``."""
     preflight = subparsers.add_parser(
         "preflight",
         description="Scan deployment env and compose files before starting a stack.",
@@ -292,6 +290,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_preflight_arguments(scan_release)
     scan_release.set_defaults(func=_scan_release)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command parser."""
+    parser = argparse.ArgumentParser(
+        prog="security-tests-m8",
+        description="Run reusable FastAPI M8 live security tests.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    _add_run_command(subparsers)
+    _add_scan_commands(subparsers)
 
     list_suites = subparsers.add_parser(
         "list-suites",
