@@ -30,6 +30,21 @@ jobs:
       - name: Lint
         run: ruff check .
 
+      - name: Complexity (lizard, Codacy limits; whitelizard.txt is the baseline)
+        run: >-
+          lizard -l python -C 10 -T nloc=50 -w
+          -x "./tests/*"
+          -x "./security_tests_m8/suites/*"
+          -x "./security_tests_m8/plugin.py"
+          -x "./security_tests_m8/_client.py"
+          -x "./dist/*"
+          -x "*/.venv/*"
+          -x "*/venv/*"
+          -x "*/node_modules/*"
+          -x "./build/*"
+          -x "./.tox/*"
+          .
+
   typecheck:
     runs-on: ubuntu-latest
     steps:
