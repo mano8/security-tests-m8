@@ -4,6 +4,3 @@
 # function must stay within the limits. Delete a line once its function is
 # refactored under the limits. Never add one: split the function instead.
 
-./security_tests_m8/_config.py:from_env
-./security_tests_m8/_config.py:normalized
-./security_tests_m8/cli.py:build_parser

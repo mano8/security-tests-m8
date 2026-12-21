@@ -160,6 +160,65 @@ _FIELD_ENV_NAMES = {
 }
 
 
+def _auth_env_fields() -> dict[str, Any]:
+    """Read the auth issuer target's fields (``LIVE_TEST_*``)."""
+    return {
+        "auth_base_url": os.getenv(
+            "LIVE_TEST_AUTH_BASE", "http://localhost:9000/user"
+        ).rstrip("/"),
+        "internal_auth_base_url": (
+            os.getenv("LIVE_TEST_INTERNAL_AUTH_BASE", "").rstrip("/") or None
+        ),
+        "auth_health_url": (
+            os.getenv("LIVE_TEST_AUTH_HEALTH_URL", "").rstrip("/") or None
+        ),
+        "admin_email": os.getenv("LIVE_TEST_ADMIN_EMAIL", "admin@example.com"),
+        "admin_password": os.getenv(
+            "LIVE_TEST_ADMIN_PASSWORD", DEFAULT_PLACEHOLDER_VALUE
+        ),
+        "private_api_secret": os.getenv("LIVE_TEST_PRIVATE_API_SECRET"),
+        "private_api_client_id": os.getenv("LIVE_TEST_PRIVATE_API_CLIENT_ID"),
+        "health_detail_credential": os.getenv("LIVE_TEST_HEALTH_DETAIL_CREDENTIAL"),
+        "refresh_secret_key": os.getenv("LIVE_TEST_REFRESH_SECRET_KEY"),
+        "fail_fast_preflight": _env_bool("LIVE_TEST_FAIL_FAST_PREFLIGHT", False),
+        "forbid_bootstrap_superuser": _env_bool(
+            "LIVE_TEST_FORBID_BOOTSTRAP_SUPERUSER", True
+        ),
+    }
+
+
+def _service_env_fields() -> dict[str, Any]:
+    """Read the consumer-service, deployment and scan fields (``LIVE_TEST_*``)."""
+    service_base_url = os.getenv("LIVE_TEST_SVC_BASE")
+    repo_root = os.getenv("LIVE_TEST_REPO_ROOT")
+    deployment_root = os.getenv("LIVE_TEST_DEPLOYMENT_ROOT")
+    return {
+        "service_base_url": service_base_url.rstrip("/") if service_base_url else None,
+        "service_base_urls": _env_service_bases(),
+        "default_service": os.getenv("LIVE_TEST_DEFAULT_SVC"),
+        "timeout": _env_int("LIVE_TEST_TIMEOUT", 10),
+        "repo_root": Path(repo_root).resolve() if repo_root else None,
+        "deployment_root": Path(deployment_root).resolve() if deployment_root else None,
+        "public_base_url": os.getenv(
+            "LIVE_TEST_PUBLIC_BASE", "https://localhost:4430"
+        ).rstrip("/"),
+        "public_tls_verify": _env_tls_verify("LIVE_TEST_PUBLIC_TLS_VERIFY", True),
+        "protected_endpoints": _env_endpoint_map("LIVE_TEST_PROTECTED_ENDPOINTS"),
+        "cross_service_endpoints": _env_endpoint_str_map(
+            "LIVE_TEST_CROSS_SERVICE_ENDPOINTS"
+        ),
+        "media_public_prefix": os.getenv("LIVE_TEST_MEDIA_PUBLIC_PREFIX", "media"),
+        "media_internal_token": os.getenv("LIVE_TEST_MEDIA_INTERNAL_TOKEN"),
+        "metrics_public_prefixes": _env_csv(
+            "LIVE_TEST_METRICS_PUBLIC_PREFIXES", DEFAULT_METRICS_PUBLIC_PREFIXES
+        ),
+        "api_key": os.getenv("LIVE_TEST_API_KEY"),
+        "api_key_strict_rate_limit": _env_bool(
+            "LIVE_TEST_API_KEY_STRICT_RATE_LIMIT", False
+        ),
+    }
+
+
 def _ai_env_fields() -> dict[str, Any]:
     """Read the AI gateway target's fields (``LIVE_TEST_AI_*``)."""
     return {
@@ -250,96 +309,33 @@ class LiveTestConfig:
     @classmethod
     def from_env(cls) -> LiveTestConfig:
         """Build a configuration object from environment variables."""
-        service_base_url = os.getenv("LIVE_TEST_SVC_BASE")
-        repo_root = os.getenv("LIVE_TEST_REPO_ROOT")
-        deployment_root = os.getenv("LIVE_TEST_DEPLOYMENT_ROOT")
         return cls(
-            auth_base_url=os.getenv(
-                "LIVE_TEST_AUTH_BASE", "http://localhost:9000/user"
-            ).rstrip("/"),
-            internal_auth_base_url=(
-                os.getenv("LIVE_TEST_INTERNAL_AUTH_BASE", "").rstrip("/") or None
-            ),
-            auth_health_url=(
-                os.getenv("LIVE_TEST_AUTH_HEALTH_URL", "").rstrip("/") or None
-            ),
-            admin_email=os.getenv("LIVE_TEST_ADMIN_EMAIL", "admin@example.com"),
-            admin_password=os.getenv(
-                "LIVE_TEST_ADMIN_PASSWORD", DEFAULT_PLACEHOLDER_VALUE
-            ),
-            service_base_url=service_base_url.rstrip("/") if service_base_url else None,
-            service_base_urls=_env_service_bases(),
-            default_service=os.getenv("LIVE_TEST_DEFAULT_SVC"),
-            timeout=_env_int("LIVE_TEST_TIMEOUT", 10),
-            repo_root=Path(repo_root).resolve() if repo_root else None,
-            deployment_root=Path(deployment_root).resolve()
-            if deployment_root
-            else None,
-            public_base_url=os.getenv(
-                "LIVE_TEST_PUBLIC_BASE", "https://localhost:4430"
-            ).rstrip("/"),
-            public_tls_verify=_env_tls_verify("LIVE_TEST_PUBLIC_TLS_VERIFY", True),
-            private_api_secret=os.getenv("LIVE_TEST_PRIVATE_API_SECRET"),
-            private_api_client_id=os.getenv("LIVE_TEST_PRIVATE_API_CLIENT_ID"),
-            health_detail_credential=os.getenv("LIVE_TEST_HEALTH_DETAIL_CREDENTIAL"),
-            refresh_secret_key=os.getenv("LIVE_TEST_REFRESH_SECRET_KEY"),
-            fail_fast_preflight=_env_bool("LIVE_TEST_FAIL_FAST_PREFLIGHT", False),
-            forbid_bootstrap_superuser=_env_bool(
-                "LIVE_TEST_FORBID_BOOTSTRAP_SUPERUSER", True
-            ),
-            protected_endpoints=_env_endpoint_map("LIVE_TEST_PROTECTED_ENDPOINTS"),
-            cross_service_endpoints=_env_endpoint_str_map(
-                "LIVE_TEST_CROSS_SERVICE_ENDPOINTS"
-            ),
-            media_public_prefix=os.getenv("LIVE_TEST_MEDIA_PUBLIC_PREFIX", "media"),
-            media_internal_token=os.getenv("LIVE_TEST_MEDIA_INTERNAL_TOKEN"),
-            metrics_public_prefixes=_env_csv(
-                "LIVE_TEST_METRICS_PUBLIC_PREFIXES", DEFAULT_METRICS_PUBLIC_PREFIXES
-            ),
-            api_key=os.getenv("LIVE_TEST_API_KEY"),
-            api_key_strict_rate_limit=_env_bool(
-                "LIVE_TEST_API_KEY_STRICT_RATE_LIMIT", False
-            ),
+            **_auth_env_fields(),
+            **_service_env_fields(),
             **_ai_env_fields(),
         ).normalized()
 
     def normalized(self) -> LiveTestConfig:
         """Return a copy with URL mappings normalized."""
-        urls = {key: value.rstrip("/") for key, value in self.service_base_urls.items()}
-        protected_endpoints = {
-            key: [endpoint for endpoint in endpoints]
-            for key, endpoints in self.protected_endpoints.items()
-        }
-        cross_service_endpoints = {
-            key: endpoint
-            for key, endpoint in self.cross_service_endpoints.items()
-            if endpoint
-        }
-        service_base_url = (
-            self.service_base_url.rstrip("/") if self.service_base_url else None
-        )
-        if service_base_url:
-            urls.setdefault("default", service_base_url)
-        default_service = self.default_service
-        if default_service is None and service_base_url:
-            default_service = "default"
+        urls, service_base_url, default_service = self._service_routing()
         return replace(
             self,
             auth_base_url=self.auth_base_url.rstrip("/"),
-            internal_auth_base_url=self.internal_auth_base_url.rstrip("/")
-            if self.internal_auth_base_url
-            else None,
-            auth_health_url=self.auth_health_url.rstrip("/")
-            if self.auth_health_url
-            else None,
+            internal_auth_base_url=_strip_url(self.internal_auth_base_url),
+            auth_health_url=_strip_url(self.auth_health_url),
             service_base_url=service_base_url,
             service_base_urls=urls,
             default_service=default_service,
-            public_base_url=self.public_base_url.rstrip("/")
-            if self.public_base_url
-            else None,
-            protected_endpoints=protected_endpoints,
-            cross_service_endpoints=cross_service_endpoints,
+            public_base_url=_strip_url(self.public_base_url),
+            protected_endpoints={
+                key: list(endpoints)
+                for key, endpoints in self.protected_endpoints.items()
+            },
+            cross_service_endpoints={
+                key: endpoint
+                for key, endpoint in self.cross_service_endpoints.items()
+                if endpoint
+            },
             media_public_prefix=self.media_public_prefix.strip("/"),
             metrics_public_prefixes=_normalize_prefixes(self.metrics_public_prefixes),
             ai_base_url=_strip_url(self.ai_base_url),
@@ -347,6 +343,21 @@ class LiveTestConfig:
             ai_stub_base_url=_strip_url(self.ai_stub_base_url),
             ai_stub_provider_url=_strip_url(self.ai_stub_provider_url),
         )
+
+    def _service_routing(self) -> tuple[dict[str, str], str | None, str | None]:
+        """Return the normalized service URLs, base URL and default service.
+
+        ``LIVE_TEST_SVC_BASE`` becomes the ``default`` service when no other
+        default is named.
+        """
+        urls = {key: value.rstrip("/") for key, value in self.service_base_urls.items()}
+        service_base_url = _strip_url(self.service_base_url)
+        if service_base_url:
+            urls.setdefault("default", service_base_url)
+        default_service = self.default_service
+        if default_service is None and service_base_url:
+            default_service = "default"
+        return urls, service_base_url, default_service
 
     def resolve_service_base_url(self, service: str | None = None) -> str:
         """Resolve a named service URL, falling back to the configured default."""
