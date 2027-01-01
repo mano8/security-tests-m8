@@ -74,7 +74,7 @@ mypy-extensions==1.1.0
     # via mypy
 packageurl-python==0.17.6
     # via cyclonedx-python-lib
-packaging==26.3
+packaging==26.4
     # via
     #   pip-audit
     #   pip-requirements-parser
