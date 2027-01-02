@@ -28,6 +28,20 @@ the same stack: 118 passed, 2 failed, 9 errors, all `401 Session revoked`.
     `admin_headers` carries. The tamper checks (`b05`, `b09`, `h05`,
     `h07`) therefore start from a current token, so a refusal comes from
     the tampering, never from a revoked session.
+- **The shared user account follows its own refresh rotations**
+  ([#65](https://github.com/mano8/security-tests-m8/issues/65)).
+  - **Cause:** `test_d06` rotates the refresh token of `regular_user`, the
+    account the whole run shares, until the rate limit answers `429`. On an
+    issuer with single-session semantics, each rotation supersedes the
+    previous access token.
+  - **Effect:** in a run with the destructive tests, the later tests of that
+    account got `401 Session revoked`. Against `fa-auth-m8` `postgres_m8`:
+    7 failures and 3 errors that were not there.
+  - **Fix:** `test_d06` updates the token, the cookies and the headers of the
+    account after each rotation. The headers change in place, because
+    class-scoped fixtures hold the same object. Same run after the fix, on
+    `metrics_m8`: 113 passed, 0 failed; on `vault_dev_m8`: 125 passed,
+    0 failed.
 
 ## 0.10.0 — 2026-12-14
 
