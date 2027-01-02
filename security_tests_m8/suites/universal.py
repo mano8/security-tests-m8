@@ -56,6 +56,18 @@ def _admin_credentials() -> dict[str, str]:
     return {"username": config.admin_email, "password": config.admin_password}
 
 
+def _follow_rotation(user: dict[str, Any], token: str, cookies: dict) -> None:
+    """Point a shared account at the session a refresh has just created.
+
+    On an issuer with single-session semantics a rotation supersedes the previous
+    access token, which the account's other tests would still present. The headers
+    are updated in place, because class-scoped fixtures hold the same dict.
+    """
+    user["token"] = token
+    user["cookies"] = cookies
+    user["headers"].update(_auth(token))
+
+
 def _public_url(path: str) -> str:
     base_url = get_config().public_base_url
     if base_url is None:
@@ -473,10 +485,10 @@ class RateLimitingSuite:
         for _ in range(12):  # > DEFAULT_MAX_REQUESTS=10
             r = requests.post(_REFRESH_URL, cookies=cookies, timeout=TIMEOUT)
             statuses.append(r.status_code)
-            if r.status_code == 200:
-                cookies = dict(r.cookies) or cookies
-            else:
+            if r.status_code != 200:
                 break
+            cookies = dict(r.cookies) or cookies
+            _follow_rotation(regular_user, r.json()["access_token"], cookies)
         assert 429 in statuses, (
             f"[SECURITY FAIL-D06] Refresh rate limit not triggered — "
             f"statuses: {statuses}"
